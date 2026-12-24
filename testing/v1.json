@@ -1,0 +1,95 @@
+{
+  "manifest": {
+    "runId": "fixture-v1",
+    "chainId": "31337",
+    "token": "0x5e863EA7316efBA9474564eEC786122fecFdc9bf",
+    "vault": "0xDaE4A3686F52180aAfEf9437C4416e24f0fc6a60",
+    "startBlock": "1",
+    "user": "0xd3615Abac4F5004Fb565f5E55976910041f6C99a",
+    "session": "0xAf8960Dc224C38E54a90917bdB7F1c9A54AFE82F",
+    "providerA": "0xe306F18905001e9ebe85cBB5701f30831D4F296E",
+    "providerB": "0x603f1dA1C81a8f506B5fc630A855175b4Ec72763"
+  },
+  "snapshot": {
+    "user": "0xd3615Abac4F5004Fb565f5E55976910041f6C99a",
+    "blockNumber": "2",
+    "epoch": "1",
+    "session": "0xAf8960Dc224C38E54a90917bdB7F1c9A54AFE82F",
+    "phase": "ACTIVE",
+    "deadline": "0",
+    "balance": "10000",
+    "settledA": "0",
+    "settledB": "0"
+  },
+  "reservation": {
+    "requestId": "v1-a-001",
+    "user": "0xd3615Abac4F5004Fb565f5E55976910041f6C99a",
+    "epoch": "1",
+    "provider": "0xe306F18905001e9ebe85cBB5701f30831D4F296E",
+    "limit": "6000"
+  },
+  "a45": {
+    "voucher": {
+      "user": "0xd3615Abac4F5004Fb565f5E55976910041f6C99a",
+      "provider": "0xe306F18905001e9ebe85cBB5701f30831D4F296E",
+      "epoch": "1",
+      "nonce": "1",
+      "cumulativeAmount": "4500"
+    },
+    "signature": "0x0c41b0d931fa09366b9280e79ad99a4c1a53cde631e04de0326b46b80fa50e7922a0f0fe2f3640582992ab92ab220e084827e18a093771bedd977e9d4e7b44a41b"
+  },
+  "a50": {
+    "voucher": {
+      "user": "0xd3615Abac4F5004Fb565f5E55976910041f6C99a",
+      "provider": "0xe306F18905001e9ebe85cBB5701f30831D4F296E",
+      "epoch": "1",
+      "nonce": "2",
+      "cumulativeAmount": "5000"
+    },
+    "signature": "0x8b463846cf5418d9df7541d07dce80c410515f22ad422b60f1c03a9f64d798677015a3efbe16403c626b021cb7c51dce756425807b619486de23f75e4e5a7fbe1b"
+  },
+  "b15": {
+    "voucher": {
+      "user": "0xd3615Abac4F5004Fb565f5E55976910041f6C99a",
+      "provider": "0x603f1dA1C81a8f506B5fc630A855175b4Ec72763",
+      "epoch": "1",
+      "nonce": "1",
+      "cumulativeAmount": "1500"
+    },
+    "signature": "0x3b1d0e0efc7b146ae7dac9a431d0d1dfa39d6972d94ed13cf590b7b82c6c3a2c7b1f0bbf1e822630676792979d5ed7157a93de0cc2326587b0efccf7bd3ae1301b"
+  },
+  "confirmed": {
+    "requestId": "v1-a-001",
+    "status": "CONFIRMED",
+    "digest": "0xb49e631f6d64397655bdb5edfffd38dec1160a625b92cbe93db6bbf4a7601aba"
+  },
+  "account": {
+    "user": "0xd3615Abac4F5004Fb565f5E55976910041f6C99a",
+    "blockNumber": "2",
+    "epoch": "1",
+    "session": "0xAf8960Dc224C38E54a90917bdB7F1c9A54AFE82F",
+    "phase": "ACTIVE",
+    "deadline": "0",
+    "balance": "10000",
+    "settledA": "0",
+    "settledB": "0",
+    "runId": "fixture-v1",
+    "registeredA": "4500",
+    "registeredB": "0",
+    "reserved": "0",
+    "available": "5500",
+    "gate": "OPEN"
+  },
+  "close": {
+    "list": {
+      "user": "0xd3615Abac4F5004Fb565f5E55976910041f6C99a",
+      "epoch": "1",
+      "providerA": "0xe306F18905001e9ebe85cBB5701f30831D4F296E",
+      "totalA": "5000",
+      "providerB": "0x603f1dA1C81a8f506B5fc630A855175b4Ec72763",
+      "totalB": "1500"
+    },
+    "sigA": "0xa9c16e59a6567ac30aaf37f95137f0ee30b325015ef61e51e0fe9678d8cc9feb6b90a47ef1e49596126ad4cc465857acbd34499aa2953fff70d9d1df205176441b",
+    "sigB": "0xa4a12ef90883b9303d4f01f600ab50154baa5bff5e3feb9cfb345925ae11fcbf32ef3b1b2f2c27aa81255097f99eec8858f606b94049784d55489a5feb5453601c"
+  }
+}
