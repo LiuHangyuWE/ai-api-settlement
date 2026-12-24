@@ -2,11 +2,11 @@
 
 **只改 `chain/exit/`。** 从 [VaultExit.sol](VaultExit.sol) 开始。你负责退出入口、清单检查、退出时的授权和时间边界。余额、水位、实际代币支付和退款均通过 [VaultPort](../shared/VaultPort.sol) 交给 A，不另建一份金库。
 
-## 第一件事
+## 起步自测
 
 在根目录运行 `npm test -- B`，阅读 [baseline.test.ts](test/baseline.test.ts)。它已能单独部署 [ExitHarness](test/ExitHarness.sol)、预置账目和推进时间。先新增冻结用例。由用户本人发交易，比对交易所在区块的时间戳和截止时间，两者应相差 86400 秒。
 
-## 交付顺序
+## 本模块全部任务
 
 1. `freeze` 使用调用者自己的活跃账户，冻结一次。`withdraw` 只在冻结且到期后调用 `_closeAndRefund`。不能通过重复冻结延长期限。冻结期普通商家兑付的时间检查由 A 实现。
 2. `cooperativeExit` 按 [签名与字段规则](../../docs/interfaces.md) 核对用户、轮次、商家 A/B 顺序、两份签名与水位。最终清单写本轮累计额。两家均须签字，未消费的一方填零。
