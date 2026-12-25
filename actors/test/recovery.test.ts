@@ -76,6 +76,42 @@ test("D 拒签补签受链上阶段约束：FROZEN 时不签不登记，恢复 A
   }
 });
 
+test("D 拒签通知中断：invoke 保留 REFUSING；recover 先补发通知再补签一次", async () => {
+  const fx = await createFixture();
+  try {
+    let failRefuse = true;
+    const gateway = wrapGateway(fx.gateway, {
+      refuse: async (id, input) => {
+        if (failRefuse) {
+          failRefuse = false;
+          throw networkError("refuse reply lost");
+        }
+        return fx.gateway.refuse(id, input);
+      }
+    });
+    await fx.reopen(gateway);
+    const call = fx.call("A", "45", "100", { limit: "6000", mode: "DECLINE" });
+    await assert.rejects(
+      fx.actors.invoke(call),
+      (error: unknown) => error instanceof ActorError && error.code === "UNVERIFIABLE"
+    );
+    assert.equal(fx.gateway.calls.confirm, 0);
+    assert.equal(fx.gateway.calls.refuse, 0);
+    assert.equal(fx.gateway.receipts.get(call.request.requestId)?.status, "RESERVED");
+    assert.equal((await fx.actors.history(fx.provider("A")))[0].state, "UNSIGNED");
+
+    const recovered = await fx.actors.recover(call.request.requestId);
+    assert.equal(recovered.state, "ACCEPTED");
+    assert.equal(fx.gateway.calls.refuse, 1);
+    assert.equal(fx.gateway.calls.confirm, 1);
+    assert.equal(fx.gateway.calls.reserve, 1);
+    assert.equal((await fx.actors.history(fx.provider("A"))).length, 1);
+    assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.cumulativeAmount, "4500");
+  } finally {
+    await fx.cleanup();
+  }
+});
+
 test("D DROP_REPLY：恢复前仍是 4500，恢复后变 5000，且同账户对下一单被拦", async () => {
   const fx = await createFixture();
   try {

@@ -82,6 +82,21 @@ test("D 清账：丢失确认回复时本地仍是 4500，须先 recover 后才�
   }
 });
 
+test("D 清账：拒签后补签成功的 4500 可列入清单，原 UNSIGNED 不再阻挡", async () => {
+  const fx = await createFixture();
+  try {
+    const call = fx.call("A", "45", "100", { limit: "6000", mode: "DECLINE" });
+    assert.equal((await fx.actors.invoke(call)).state, "UNSIGNED");
+    assert.equal((await fx.actors.recover(call.request.requestId)).state, "ACCEPTED");
+    const list = closeList(fx, "4500", "0");
+    const signatures = await fx.actors.signClose(list);
+    assertSigner(fx, list, signatures.sigA, "A");
+    assertSigner(fx, list, signatures.sigB, "B");
+  } finally {
+    await fx.cleanup();
+  }
+});
+
 test("D 清账：UNSIGNED、金额不符、错误轮次或商家顺序都拒绝，之后正确清单仍可签", async () => {
   const fx = await createFixture();
   try {

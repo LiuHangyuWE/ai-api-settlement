@@ -230,3 +230,70 @@ test("D 预留失败：网关 NO_BUDGET 原样向上，不产生交付流水", a
     await fx.cleanup();
   }
 });
+
+test("D 并发同编号：两次 invoke 同时到达，只预留、签票、确认各一次", async () => {
+  const fx = await createFixture();
+  try {
+    const reserveStarted = deferred();
+    const reserveRelease = deferred();
+    const gateway = wrapGateway(fx.gateway, {
+      reserve: async (input) => {
+        reserveStarted.resolve();
+        await reserveRelease.promise;
+        return fx.gateway.reserve(input);
+      }
+    });
+    await fx.reopen(gateway);
+    const call = fx.call("A", "45", "100", { limit: "6000" });
+
+    const first = fx.actors.invoke(call);
+    await reserveStarted.promise;
+    const second = fx.actors.invoke(call);
+    reserveRelease.resolve();
+    const [one, two] = await Promise.all([first, second]);
+
+    assert.equal(one.state, "ACCEPTED");
+    assert.deepEqual(two, one);
+    assert.equal(fx.gateway.calls.reserve, 1);
+    assert.equal(fx.gateway.calls.confirm, 1);
+    assert.equal((await fx.actors.history(fx.provider("A"))).length, 1);
+    assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.nonce, "1");
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test("D 并发两商家：A、B 可同时停在 confirm，不会被全局串行锁卡住", { timeout: 20000 }, async () => {
+  const fx = await createFixture();
+  try {
+    const arrived = { A: deferred(), B: deferred() };
+    const gateway = wrapGateway(fx.gateway, {
+      confirm: async (id, input) => {
+        const reservation = fx.gateway.requests.get(id);
+        assert.ok(reservation);
+        if (reservation.provider === fx.provider("A").toLowerCase()) {
+          arrived.A.resolve();
+          await arrived.B.promise;
+        } else {
+          arrived.B.resolve();
+          await arrived.A.promise;
+        }
+        return fx.gateway.confirm(id, input);
+      }
+    });
+    await fx.reopen(gateway);
+    const callA = fx.call("A", "45", "100", { limit: "6000" });
+    const callB = fx.call("B", "15", "100", { limit: "1500" });
+    const [usageA, usageB] = await Promise.all([
+      fx.actors.invoke(callA),
+      fx.actors.invoke(callB)
+    ]);
+    assert.equal(usageA.state, "ACCEPTED");
+    assert.equal(usageB.state, "ACCEPTED");
+    assert.equal(fx.gateway.calls.confirm, 2);
+    assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.cumulativeAmount, "4500");
+    assert.equal((await fx.actors.latest(fx.provider("B")))?.voucher.cumulativeAmount, "1500");
+  } finally {
+    await fx.cleanup();
+  }
+});
