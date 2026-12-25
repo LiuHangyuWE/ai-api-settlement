@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
 import { GatewayError } from "../../protocol/http.ts";
 import { ActorError } from "../index.ts";
 import { createFixture, wrapGateway } from "./support.ts";
@@ -181,6 +183,15 @@ test("D 上限：实际费用超限时不预留、不交付，并留下异常记
     assert.equal(await fx.actors.latest(fx.provider("A")), null);
     assert.equal(fx.gateway.calls.reserve, 0);
     assert.equal(fx.gateway.calls.confirm, 0);
+    const anomalyDb = new DatabaseSync(join(fx.dataDir, "A.sqlite"));
+    try {
+      const anomalies = anomalyDb
+        .prepare("SELECT code FROM anomaly_log WHERE request_id = ?")
+        .all(over.request.requestId) as Array<{ code: string }>;
+      assert.deepEqual(anomalies.map((row) => row.code), ["OVER_LIMIT"]);
+    } finally {
+      anomalyDb.close();
+    }
 
     // The exact limit is allowed.
     const atLimit = fx.call("A", "45", "100", { limit: "4500" });

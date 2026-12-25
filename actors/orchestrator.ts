@@ -128,7 +128,7 @@ function isNetworkLike(error: unknown, depth = 0): boolean {
 function isAmbiguousError(error: unknown): boolean {
   const code = errorCode(error);
   if (code === "RETRY" || code === "CHAIN_UNAVAILABLE") return true;
-  if (code !== undefined && !NETWORK_CODES.has(code) && !isNetworkLike(error)) return false;
+  if (code !== undefined && !NETWORK_CODES.has(code)) return false;
   return isNetworkLike(error);
 }
 

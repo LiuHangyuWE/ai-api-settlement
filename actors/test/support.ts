@@ -337,9 +337,9 @@ export class ActorFixture {
     this.gateway = new MemoryGateway(this.manifest, epoch);
   }
 
-  private deps(gateway: Gateway) {
+  depsFor(gateway: Gateway = this.gateway, manifest: Manifest = this.manifest) {
     return {
-      manifest: this.manifest,
+      manifest,
       epoch: this.epoch,
       gateway,
       dataDir: this.dataDir,
@@ -349,7 +349,7 @@ export class ActorFixture {
   }
 
   async open(gateway: Gateway = this.gateway): Promise<ActorHandle> {
-    this.actors = await createActors(this.deps(gateway));
+    this.actors = await createActors(this.depsFor(gateway));
     return this.actors;
   }
 
