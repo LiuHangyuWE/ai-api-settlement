@@ -1,0 +1,561 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { Manifest, UInt } from "../protocol/v1.ts";
+import type { CallMode, ProviderKey } from "./validation.ts";
+import { ActorError, PROVIDER_KEYS, providerAddress } from "./validation.ts";
+
+export const SCHEMA_VERSION = 1;
+
+export type UsageState = "UNSIGNED" | "VERIFYING" | "ACCEPTED";
+export type UsageStage =
+  | "DELIVERED"
+  | "REFUSING"
+  | "UNSIGNED"
+  | "TICKETED"
+  | "ACCEPTED"
+  | "EXPIRED"
+  | "ANOMALY";
+
+export interface SigningStateRow {
+  user: string;
+  epoch: string;
+  provider: string;
+  last_nonce: string;
+  cumulative_amount: string;
+  pending_id: string | null;
+  pending_ticket_json: string | null;
+}
+
+export interface UsageRow {
+  request_id: string;
+  user: string;
+  epoch: string;
+  provider: string;
+  limit_amount: string;
+  units: string;
+  unit_price: string;
+  fee: string;
+  result_json: string;
+  state: UsageState;
+  stage: UsageStage;
+  mode: CallMode;
+  error_code: string | null;
+}
+
+export interface TicketSlotRow {
+  user: string;
+  epoch: string;
+  provider: string;
+  accepted_id: string | null;
+  accepted_ticket_json: string | null;
+  accepted_digest: string | null;
+  pending_id: string | null;
+  pending_ticket_json: string | null;
+  pending_digest: string | null;
+}
+
+export type NewUsageRow = Omit<UsageRow, "error_code"> & { error_code?: string | null };
+
+const CLIENT_SCHEMA = `
+CREATE TABLE deployment (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  run_id TEXT NOT NULL,
+  chain_id TEXT NOT NULL,
+  vault TEXT NOT NULL,
+  schema_version INTEGER NOT NULL,
+  user TEXT NOT NULL,
+  provider_a TEXT NOT NULL,
+  provider_b TEXT NOT NULL
+);
+CREATE TABLE signing_state (
+  user TEXT NOT NULL,
+  epoch TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  last_nonce TEXT NOT NULL,
+  cumulative_amount TEXT NOT NULL,
+  pending_id TEXT,
+  pending_ticket_json TEXT,
+  PRIMARY KEY (user, epoch, provider),
+  CHECK (
+    (pending_id IS NULL AND pending_ticket_json IS NULL) OR
+    (pending_id IS NOT NULL AND pending_ticket_json IS NOT NULL)
+  )
+);
+`;
+
+const PROVIDER_SCHEMA = `
+CREATE TABLE deployment (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  run_id TEXT NOT NULL,
+  chain_id TEXT NOT NULL,
+  vault TEXT NOT NULL,
+  schema_version INTEGER NOT NULL,
+  user TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  provider_a TEXT NOT NULL,
+  provider_b TEXT NOT NULL
+);
+CREATE TABLE usage_log (
+  request_id TEXT PRIMARY KEY,
+  user TEXT NOT NULL,
+  epoch TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  limit_amount TEXT NOT NULL,
+  units TEXT NOT NULL,
+  unit_price TEXT NOT NULL,
+  fee TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('UNSIGNED', 'VERIFYING', 'ACCEPTED')),
+  stage TEXT NOT NULL CHECK (stage IN (
+    'DELIVERED', 'REFUSING', 'UNSIGNED', 'TICKETED', 'ACCEPTED', 'EXPIRED', 'ANOMALY'
+  )),
+  mode TEXT NOT NULL CHECK (mode IN ('SIGN', 'DECLINE', 'DROP_REPLY')),
+  error_code TEXT
+);
+CREATE INDEX usage_pair_idx ON usage_log (user, epoch, provider);
+CREATE TABLE ticket_slot (
+  user TEXT NOT NULL,
+  epoch TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  accepted_id TEXT,
+  accepted_ticket_json TEXT,
+  accepted_digest TEXT,
+  pending_id TEXT,
+  pending_ticket_json TEXT,
+  pending_digest TEXT,
+  PRIMARY KEY (user, epoch, provider),
+  CHECK (
+    (accepted_id IS NULL AND accepted_ticket_json IS NULL AND accepted_digest IS NULL) OR
+    (accepted_id IS NOT NULL AND accepted_ticket_json IS NOT NULL AND accepted_digest IS NOT NULL)
+  ),
+  CHECK (
+    (pending_id IS NULL AND pending_ticket_json IS NULL AND pending_digest IS NULL) OR
+    (pending_id IS NOT NULL AND pending_ticket_json IS NOT NULL AND pending_digest IS NOT NULL)
+  ),
+  FOREIGN KEY (accepted_id) REFERENCES usage_log(request_id),
+  FOREIGN KEY (pending_id) REFERENCES usage_log(request_id)
+);
+CREATE TABLE anomaly_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_id TEXT,
+  provider TEXT NOT NULL,
+  code TEXT NOT NULL,
+  detail_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+
+const CLIENT_TABLES = ["deployment", "signing_state"];
+const PROVIDER_TABLES = ["deployment", "usage_log", "ticket_slot", "anomaly_log"];
+
+function transaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const value = fn();
+    if (value instanceof Promise) {
+      throw new Error("SQLite transaction callback must be synchronous");
+    }
+    db.exec("COMMIT");
+    return value;
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // Preserve the original failure.
+    }
+    throw error;
+  }
+}
+
+function tableNames(db: DatabaseSync): string[] {
+  const rows = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .all() as Array<{ name: string }>;
+  return rows.map((row) => row.name);
+}
+
+function openDatabase(file: string): DatabaseSync {
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec("PRAGMA synchronous = NORMAL");
+    db.exec("PRAGMA foreign_keys = ON");
+    db.exec("PRAGMA busy_timeout = 5000");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function requireTables(db: DatabaseSync, required: readonly string[], label: string): void {
+  const found = new Set(tableNames(db));
+  for (const name of required) {
+    if (!found.has(name)) {
+      throw new ActorError("INTEGRITY", `${label} is not a compatible schema v1 database (missing ${name})`);
+    }
+  }
+}
+
+function verifyDeployment(
+  db: DatabaseSync,
+  manifest: Manifest,
+  provider: ProviderKey | null
+): void {
+  const label = provider === null ? "client.sqlite" : `${provider}.sqlite`;
+  const rows = db.prepare("SELECT * FROM deployment").all() as Array<Record<string, unknown>>;
+  if (rows.length !== 1) {
+    throw new ActorError("INTEGRITY", `${label} has no single deployment identity row`);
+  }
+  const row = rows[0];
+  if (Number(row.schema_version) !== SCHEMA_VERSION) {
+    throw new ActorError("INTEGRITY", `${label} has an unsupported schema_version`);
+  }
+  const expected: Array<[string, string]> = [
+    ["run_id", manifest.runId],
+    ["chain_id", manifest.chainId],
+    ["vault", manifest.vault],
+    ["user", manifest.user],
+    ["provider_a", manifest.providerA],
+    ["provider_b", manifest.providerB]
+  ];
+  if (provider !== null) expected.push(["provider", providerAddress(manifest, provider)]);
+  for (const [column, value] of expected) {
+    if (String(row[column]) !== value) {
+      throw new ActorError("INTEGRITY", `${label} deployment identity mismatch at ${column}`);
+    }
+  }
+}
+
+function initClientDatabase(db: DatabaseSync, manifest: Manifest): void {
+  const existing = tableNames(db);
+  if (existing.length === 0) {
+    transaction(db, () => {
+      db.exec(CLIENT_SCHEMA);
+      db.prepare(
+        `INSERT INTO deployment
+          (id, run_id, chain_id, vault, schema_version, user, provider_a, provider_b)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        manifest.runId,
+        manifest.chainId,
+        manifest.vault,
+        SCHEMA_VERSION,
+        manifest.user,
+        manifest.providerA,
+        manifest.providerB
+      );
+    });
+    return;
+  }
+  requireTables(db, CLIENT_TABLES, "client.sqlite");
+  verifyDeployment(db, manifest, null);
+}
+
+function initProviderDatabase(db: DatabaseSync, manifest: Manifest, key: ProviderKey): void {
+  const existing = tableNames(db);
+  const provider = providerAddress(manifest, key);
+  if (existing.length === 0) {
+    transaction(db, () => {
+      db.exec(PROVIDER_SCHEMA);
+      db.prepare(
+        `INSERT INTO deployment
+          (id, run_id, chain_id, vault, schema_version, user, provider, provider_a, provider_b)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        manifest.runId,
+        manifest.chainId,
+        manifest.vault,
+        SCHEMA_VERSION,
+        manifest.user,
+        provider,
+        manifest.providerA,
+        manifest.providerB
+      );
+    });
+    return;
+  }
+  requireTables(db, PROVIDER_TABLES, `${key}.sqlite`);
+  verifyDeployment(db, manifest, key);
+}
+
+export class ActorStore {
+  readonly manifest: Manifest;
+  readonly epoch: UInt;
+  private readonly clientDb: DatabaseSync;
+  private readonly providerDbs: Record<ProviderKey, DatabaseSync>;
+  private closed = false;
+
+  constructor(manifest: Manifest, epoch: UInt, dataDir: string) {
+    this.manifest = manifest;
+    this.epoch = epoch;
+    mkdirSync(dataDir, { recursive: true });
+
+    let clientDb: DatabaseSync | undefined;
+    let dbA: DatabaseSync | undefined;
+    let dbB: DatabaseSync | undefined;
+    try {
+      clientDb = openDatabase(join(dataDir, "client.sqlite"));
+      dbA = openDatabase(join(dataDir, "A.sqlite"));
+      dbB = openDatabase(join(dataDir, "B.sqlite"));
+      initClientDatabase(clientDb, manifest);
+      initProviderDatabase(dbA, manifest, "A");
+      initProviderDatabase(dbB, manifest, "B");
+    } catch (error) {
+      for (const db of [clientDb, dbA, dbB]) {
+        if (db !== undefined) {
+          try {
+            db.close();
+          } catch {
+            // Best-effort cleanup after a failed open.
+          }
+        }
+      }
+      throw error;
+    }
+    this.clientDb = clientDb;
+    this.providerDbs = { A: dbA, B: dbB };
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    const errors: unknown[] = [];
+    for (const db of [this.clientDb, this.providerDbs.A, this.providerDbs.B]) {
+      try {
+        db.close();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 0) throw errors[0];
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new ActorError("CLOSED", "actors instance is closed");
+  }
+
+  private providerDb(key: ProviderKey): DatabaseSync {
+    this.assertOpen();
+    return this.providerDbs[key];
+  }
+
+  getSigningState(key: ProviderKey): SigningStateRow | undefined {
+    this.assertOpen();
+    return this.clientDb
+      .prepare("SELECT * FROM signing_state WHERE user = ? AND epoch = ? AND provider = ?")
+      .get(this.manifest.user, this.epoch, providerAddress(this.manifest, key)) as unknown as
+      | SigningStateRow
+      | undefined;
+  }
+
+  saveSigningState(key: ProviderKey, row: SigningStateRow): void {
+    this.assertOpen();
+    this.clientDb
+      .prepare(
+        `INSERT INTO signing_state
+          (user, epoch, provider, last_nonce, cumulative_amount, pending_id, pending_ticket_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user, epoch, provider) DO UPDATE SET
+           last_nonce = excluded.last_nonce,
+           cumulative_amount = excluded.cumulative_amount,
+           pending_id = excluded.pending_id,
+           pending_ticket_json = excluded.pending_ticket_json`
+      )
+      .run(
+        row.user,
+        row.epoch,
+        row.provider,
+        row.last_nonce,
+        row.cumulative_amount,
+        row.pending_id,
+        row.pending_ticket_json
+      );
+  }
+
+  getUsage(key: ProviderKey, requestId: string): UsageRow | undefined {
+    return this.providerDb(key)
+      .prepare("SELECT * FROM usage_log WHERE request_id = ?")
+      .get(requestId) as unknown as UsageRow | undefined;
+  }
+
+  findUsages(requestId: string): Array<{ key: ProviderKey; row: UsageRow }> {
+    this.assertOpen();
+    const found: Array<{ key: ProviderKey; row: UsageRow }> = [];
+    for (const key of PROVIDER_KEYS) {
+      const row = this.getUsage(key, requestId);
+      if (row !== undefined) found.push({ key, row });
+    }
+    return found;
+  }
+
+  listUsage(key: ProviderKey, user: string, epoch: UInt): UsageRow[] {
+    return this.providerDb(key)
+      .prepare(
+        `SELECT * FROM usage_log
+         WHERE user = ? AND epoch = ? AND provider = ?
+         ORDER BY rowid ASC`
+      )
+      .all(user, epoch, providerAddress(this.manifest, key)) as unknown as UsageRow[];
+  }
+
+  insertUsage(key: ProviderKey, row: NewUsageRow): void {
+    this.providerDb(key)
+      .prepare(
+        `INSERT INTO usage_log
+          (request_id, user, epoch, provider, limit_amount, units, unit_price, fee,
+           result_json, state, stage, mode, error_code)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        row.request_id,
+        row.user,
+        row.epoch,
+        row.provider,
+        row.limit_amount,
+        row.units,
+        row.unit_price,
+        row.fee,
+        row.result_json,
+        row.state,
+        row.stage,
+        row.mode,
+        row.error_code ?? null
+      );
+  }
+
+  setUsageStage(
+    key: ProviderKey,
+    requestId: string,
+    state: UsageState,
+    stage: UsageStage,
+    errorCode: string | null = null
+  ): void {
+    const result = this.providerDb(key)
+      .prepare(
+        `UPDATE usage_log
+         SET state = ?, stage = ?, error_code = ?
+         WHERE request_id = ?`
+      )
+      .run(state, stage, errorCode, requestId);
+    if (Number(result.changes) !== 1) {
+      throw new ActorError("INTEGRITY", `usage row ${requestId} was not updated`);
+    }
+  }
+
+  getTicketSlot(key: ProviderKey): TicketSlotRow | undefined {
+    return this.providerDb(key)
+      .prepare("SELECT * FROM ticket_slot WHERE user = ? AND epoch = ? AND provider = ?")
+      .get(this.manifest.user, this.epoch, providerAddress(this.manifest, key)) as unknown as
+      | TicketSlotRow
+      | undefined;
+  }
+
+  savePendingTicket(
+    key: ProviderKey,
+    requestId: string,
+    ticketJson: string,
+    digest: string
+  ): void {
+    const db = this.providerDb(key);
+    transaction(db, () => {
+      const usage = this.getUsage(key, requestId);
+      if (usage === undefined || usage.user !== this.manifest.user || usage.epoch !== this.epoch) {
+        throw new ActorError("INTEGRITY", "cannot store a pending ticket without its usage row");
+      }
+      if (!["DELIVERED", "REFUSING", "UNSIGNED"].includes(usage.stage)) {
+        throw new ActorError("INTEGRITY", `usage ${requestId} is not in a signable stage`);
+      }
+      db.prepare(
+        `INSERT INTO ticket_slot (user, epoch, provider)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user, epoch, provider) DO NOTHING`
+      ).run(this.manifest.user, this.epoch, usage.provider);
+      const slot = this.getTicketSlot(key);
+      if (slot === undefined) throw new ActorError("INTEGRITY", "ticket_slot row is missing");
+      if (slot.pending_id !== null) {
+        throw new ActorError("INTEGRITY", "ticket_slot already has a pending ticket");
+      }
+      db.prepare(
+        `UPDATE ticket_slot
+         SET pending_id = ?, pending_ticket_json = ?, pending_digest = ?
+         WHERE user = ? AND epoch = ? AND provider = ?`
+      ).run(requestId, ticketJson, digest, this.manifest.user, this.epoch, usage.provider);
+      db.prepare(
+        `UPDATE usage_log
+         SET state = 'VERIFYING', stage = 'TICKETED', error_code = NULL
+         WHERE request_id = ?`
+      ).run(requestId);
+    });
+  }
+
+  acceptPendingTicket(key: ProviderKey, requestId: string, digest: string): void {
+    const db = this.providerDb(key);
+    transaction(db, () => {
+      const usage = this.getUsage(key, requestId);
+      if (usage === undefined) {
+        throw new ActorError("INTEGRITY", "cannot accept a ticket without its usage row");
+      }
+      const slot = this.getTicketSlot(key);
+      if (slot === undefined) throw new ActorError("INTEGRITY", "ticket_slot row is missing");
+
+      if (
+        usage.state === "ACCEPTED" &&
+        usage.stage === "ACCEPTED" &&
+        slot.accepted_id === requestId &&
+        slot.accepted_digest === digest
+      ) {
+        return;
+      }
+      if (slot.pending_id !== requestId || slot.pending_digest !== digest) {
+        throw new ActorError("INTEGRITY", "confirmed ticket does not match the stored pending ticket");
+      }
+      if (usage.stage !== "TICKETED") {
+        throw new ActorError("INTEGRITY", `usage ${requestId} is not waiting for confirmation`);
+      }
+      db.prepare(
+        `UPDATE ticket_slot
+         SET accepted_id = pending_id,
+             accepted_ticket_json = pending_ticket_json,
+             accepted_digest = pending_digest,
+             pending_id = NULL,
+             pending_ticket_json = NULL,
+             pending_digest = NULL
+         WHERE user = ? AND epoch = ? AND provider = ?
+           AND pending_id = ? AND pending_digest = ?`
+      ).run(
+        this.manifest.user,
+        this.epoch,
+        usage.provider,
+        requestId,
+        digest
+      );
+      db.prepare(
+        `UPDATE usage_log
+         SET state = 'ACCEPTED', stage = 'ACCEPTED', error_code = NULL
+         WHERE request_id = ?`
+      ).run(requestId);
+    });
+  }
+
+  recordAnomaly(
+    key: ProviderKey,
+    requestId: string | null,
+    code: string,
+    detail: unknown
+  ): void {
+    this.providerDb(key)
+      .prepare(
+        `INSERT INTO anomaly_log (request_id, provider, code, detail_json, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(
+        requestId,
+        providerAddress(this.manifest, key),
+        code,
+        JSON.stringify(detail ?? null),
+        new Date().toISOString()
+      );
+  }
+}
