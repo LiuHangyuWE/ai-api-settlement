@@ -31,4 +31,15 @@ contract CoreHarness is VaultCore {
     function exposeCloseAndRefund(address user) external {
         _closeAndRefund(user);
     }
+
+    /// @notice 模拟 B 的协同清退：单笔交易内先后支付两笔差额并清退，任一环节失败须整笔回滚。
+    function exposePayTwoAndClose(
+        SignedVoucher calldata first,
+        SignedVoucher calldata second,
+        address user
+    ) external returns (uint256 delta1, uint256 delta2) {
+        delta1 = _payDelta(first);
+        delta2 = _payDelta(second);
+        _closeAndRefund(user);
+    }
 }

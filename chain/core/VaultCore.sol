@@ -42,6 +42,7 @@ contract VaultCore is VaultPort, IVaultCore, EIP712, ReentrancyGuard {
     error CoreInvalidPhase(Phase current);
     error CoreUnauthorizedCaller();
     error CoreDeadlinePassed();
+    error CoreDeadlineNotReached();
     error CoreInvalidDeadline();
     error CoreInvalidEpoch(uint256 provided, uint256 expected);
     error CoreInvalidNonce();
@@ -70,6 +71,7 @@ contract VaultCore is VaultPort, IVaultCore, EIP712, ReentrancyGuard {
         _providerB = providerB;
     }
 
+    /// @notice 首次或清退后入金开通新一轮账期。本合约假定接入标准无转账手续费 ERC-20 代币。
     function open(uint256 amount, address session) external override nonReentrant {
         if (amount == 0) revert CoreInvalidAmount();
         if (session == address(0)) revert CoreInvalidSession();
@@ -140,6 +142,9 @@ contract VaultCore is VaultPort, IVaultCore, EIP712, ReentrancyGuard {
         if (acc.phase != Phase.Active && acc.phase != Phase.Frozen) {
             revert CoreInvalidPhase(acc.phase);
         }
+        if (acc.phase == Phase.Frozen && block.timestamp >= acc.deadline) {
+            revert CoreDeadlinePassed();
+        }
         if (acc.epoch == 0 || v.epoch != acc.epoch) {
             revert CoreInvalidEpoch(v.epoch, acc.epoch);
         }
@@ -192,6 +197,9 @@ contract VaultCore is VaultPort, IVaultCore, EIP712, ReentrancyGuard {
         AccountState storage acc = _accounts[user];
         if (acc.phase != Phase.Active && acc.phase != Phase.Frozen) {
             revert CoreInvalidPhase(acc.phase);
+        }
+        if (acc.phase == Phase.Frozen && block.timestamp < acc.deadline) {
+            revert CoreDeadlineNotReached();
         }
         uint256 refund = acc.balance;
         acc.balance = 0;
