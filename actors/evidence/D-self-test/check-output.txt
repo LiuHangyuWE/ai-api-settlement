@@ -1,0 +1,60 @@
+
+> ai-api-settlement@0.1.0 check
+> npm run types && npm test
+
+
+> ai-api-settlement@0.1.0 types
+> tsc --noEmit
+
+
+> ai-api-settlement@0.1.0 test
+> node tools/test.mjs
+
+编译完成。6 个项目源文件，solc 0.8.30+commit.73712a01.Emscripten.clang
+✔ D 接口基线 | 三张消费票、两份关账签名和丢回复核对 (33.3697ms)
+✔ D 清账：A 收 5000、B 收 1500，两商家签同一份 Close，未消费方核对 0 也签 (313.0789ms)
+✔ D 清账：丢失确认回复时本地仍是 4500，须先 recover 后才能签 5000 的清单 (148.8844ms)
+✔ D 清账：拒签后补签成功的 4500 可列入清单，原 UNSIGNED 不再阻挡 (117.2262ms)
+✔ D 清账：UNSIGNED、金额不符、错误轮次或商家顺序都拒绝，之后正确清单仍可签 (242.945ms)
+✔ D 清账：任一商家签名者不对应 manifest 地址时整体失败，不返回单份签名 (134.0418ms)
+✔ D 签票：EIP-712 绑定会话与域，发给网关的票与 latest 收妥票一致 (192.7606ms)
+✔ D 存票：篡改暂存票金额后重开必须报完整性错误，不能静默收票 (119.1127ms)
+✔ D 验签：session signer 与 manifest.session 不符时拒绝签票，不向网关确认 (121.3732ms)
+✔ D SIGN：先预留再交付，确认前 latest 为空，确认后收票 4500 (193.6907ms)
+✔ D SIGN：同一家连续累计，nonce 与累计额只按已签票递增 (116.1715ms)
+✔ D 两商家：A、B 各自从 nonce 1 累计且票夹互不覆盖 (143.1978ms)
+✔ D 幂等与冲突：重复同号不重签，改参数或换商家均 CONFLICT (114.611ms)
+✔ D 上限：实际费用超限时不预留、不交付，并留下异常记录 (135.9529ms)
+✔ D 预留失败：网关 NO_BUDGET 原样向上，不产生交付流水 (92.2921ms)
+✔ D 并发同编号：两次 invoke 同时到达，只预留、签票、确认各一次 (125.898ms)
+✔ D 并发两商家：A、B 可同时停在 confirm，不会被全局串行锁卡住 (151.8362ms)
+✔ D DECLINE → UNSIGNED → recover：活跃期补签只收一次，票号与费用不重复 (180.1202ms)
+✔ D 拒签补签受链上阶段约束：FROZEN 时不签不登记，恢复 ACTIVE 后才补签 (110.3146ms)
+✔ D 拒签通知中断：invoke 保留 REFUSING；recover 先补发通知再补签一次 (134.5689ms)
+✔ D DROP_REPLY：恢复前仍是 4500，恢复后变 5000，且同账户对下一单被拦 (149.5278ms)
+✔ D 确认超时：未登记时 recover 原样重发同一张票，不重新交付 (140.1375ms)
+✔ D 确认已落账但回复丢失：旧票保留，recover 查摘要后换新票且不再 confirm (129.6464ms)
+✔ D 丢回复后无法核实：保留旧票与暂存票；核实后恢复 (170.993ms)
+✔ D 摘要不符：不得替换 latest，并记录 ANOMALY 阻止自动继续 (161.2101ms)
+✔ D 冻结竞态：未登记的 pending 不再重发或新签；已 CONFIRMED 的票仍可本地收妥 (242.6499ms)
+✔ D 输入校验：非法 uint、地址、阶段或编号均在预留前拒绝 (173.5922ms)
+✔ D 离线重开：旧票保留、暂存不冒充、latest 不依赖网关 (174.9659ms)
+✔ D 部署身份：错配时拒绝打开且不清空原库，使用原 manifest 仍能恢复旧票 (151.9478ms)
+✔ D 跨轮重开：同一 dataDir 可换 session 进入 epoch 2，旧轮不占新票号 (163.8794ms)
+✔ D 崩溃修复：商家暂存票已落库但客户端 pending 未落库，重开按票恢复进度 (173.0455ms)
+✔ D 崩溃修复：商家已收票但客户端 pending 未清，重开清掉残留 pending 并保留票 (160.0638ms)
+✔ D 崩溃续签：usage 已落库但尚无票，重开用正确 session 经 recover 补齐一次 (160.6662ms)
+D 1,000 sequential invokes: 11693 ms
+✔ D 千次累计：1,000 条流水、票号 1000、累计 5000、一张已收票零暂存 (11847.8009ms)
+✔ A 接口基线 | 共享票据可编码为金库 calldata (7.8998ms)
+✔ B 接口基线 | 独立部署测试账本并推进区块时间 (279.2729ms)
+✔ C 接口基线 | 快照替身、SQLite 整数字符串与 HTTP 错误码 (22.0713ms)
+✔ E 接口基线 | 临时端口回放与独立票据读取 (53.465ms)
+ℹ tests 38
+ℹ suites 0
+ℹ pass 38
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 20079.7403
