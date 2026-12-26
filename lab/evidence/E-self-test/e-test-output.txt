@@ -1,0 +1,25 @@
+
+> ai-api-settlement@0.1.0 test
+> node tools/test.mjs E
+
+✔ E 接口基线 | 临时端口回放与独立票据读取 (51.3802ms)
+✔ E BASIC fixture | 正确实收额检查通过 (0.8067ms)
+✔ E BASIC fixture | 实收额少一个最小单位时失败并指出字段 (0.1912ms)
+✔ E 入口 fixture | 缺少 A/C/D 入口时写出失败原因并返回未通过 (74.4761ms)
+✔ E 场景 fixture | BASIC 编排与断言 (5.5498ms)
+✔ E 场景 fixture | S1 编排与断言 (1.2816ms)
+✔ E 场景 fixture | S2 编排与断言 (189.3746ms)
+✔ E 场景 fixture | S3 编排与断言 (1.2494ms)
+✔ E 场景 fixture | S4A 编排与断言 (1.1635ms)
+✔ E 场景 fixture | S4B 编排与断言 (0.9072ms)
+✔ E 场景 fixture | 旧回执、缺失证据和伪报可接额度都不能通过 (0.1983ms)
+✔ E 场景 fixture | 网关未被真正停掉时 S4B 判失败 (1.0415ms)
+✔ E 状态服务 fixture | 临时端口应答且停止后不可达 (29.6198ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1142.2793

@@ -1,0 +1,38 @@
+
+> ai-api-settlement@0.1.0 check
+> npm run types && npm test
+
+
+> ai-api-settlement@0.1.0 types
+> tsc --noEmit
+
+
+> ai-api-settlement@0.1.0 test
+> node tools/test.mjs
+
+编译完成。6 个项目源文件，solc 0.8.30+commit.73712a01.Emscripten.clang
+✔ D 接口基线 | 三张消费票、两份关账签名和丢回复核对 (33.0847ms)
+✔ A 接口基线 | 共享票据可编码为金库 calldata (6.1291ms)
+✔ B 接口基线 | 独立部署测试账本并推进区块时间 (152.9287ms)
+✔ C 接口基线 | 快照替身、SQLite 整数字符串与 HTTP 错误码 (19.7817ms)
+✔ E 接口基线 | 临时端口回放与独立票据读取 (52.9213ms)
+✔ E BASIC fixture | 正确实收额检查通过 (0.812ms)
+✔ E BASIC fixture | 实收额少一个最小单位时失败并指出字段 (0.2338ms)
+✔ E 入口 fixture | 缺少 A/C/D 入口时写出失败原因并返回未通过 (74.4959ms)
+✔ E 场景 fixture | BASIC 编排与断言 (5.3206ms)
+✔ E 场景 fixture | S1 编排与断言 (0.9071ms)
+✔ E 场景 fixture | S2 编排与断言 (183.5445ms)
+✔ E 场景 fixture | S3 编排与断言 (1.3509ms)
+✔ E 场景 fixture | S4A 编排与断言 (1.1992ms)
+✔ E 场景 fixture | S4B 编排与断言 (0.9087ms)
+✔ E 场景 fixture | 旧回执、缺失证据和伪报可接额度都不能通过 (0.195ms)
+✔ E 场景 fixture | 网关未被真正停掉时 S4B 判失败 (0.7432ms)
+✔ E 状态服务 fixture | 临时端口应答且停止后不可达 (30.5779ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2316.9086
