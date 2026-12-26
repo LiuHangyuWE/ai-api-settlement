@@ -63,7 +63,7 @@ test("D 千次累计：1,000 条流水、票号 1000、累计 5000、一张已�
     assert.equal(fx.gateway.calls.reserve, 1000);
     assert.equal(fx.gateway.calls.confirm, 1000);
     assert.equal(fx.gateway.calls.lookup, 0);
-    assert.equal(fx.gateway.calls.account, 0);
+    assert.equal(fx.gateway.calls.account, 1000);
     assert.equal(fx.gateway.calls.refuse, 0);
     assert.equal(fx.gateway.calls.prepareClose, 0);
     console.log(`D 1,000 sequential invokes: ${Date.now() - started} ms`);

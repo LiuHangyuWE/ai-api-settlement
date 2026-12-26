@@ -14,6 +14,7 @@ import type {
 } from "../protocol/v1.ts";
 import { uint } from "../protocol/typed.ts";
 import {
+  isSignerTimeoutError,
   issueVoucher,
   signClosePair,
   voucherDigestOf,
@@ -22,7 +23,10 @@ import {
 } from "./crypto.ts";
 import { KeyedLock, pairLockKey, requestLockKey } from "./locks.ts";
 import type {
+  NoticeReason,
   NewUsageRow,
+  NewRequestDecision,
+  RequestDecisionRow,
   SigningStateRow,
   UsageRow,
   UsageStage,
@@ -97,6 +101,62 @@ function storedUint(value: unknown, field: string): bigint {
   } catch {
     throw new ActorError("INTEGRITY", `stored ${field} is not a canonical uint256 string`);
   }
+}
+
+function deliveryEvidenceProblem(
+  usage: UsageRow,
+  manifest: Manifest,
+  epoch: UInt
+): string | null {
+  if (
+    usage.user !== manifest.user ||
+    usage.epoch !== epoch ||
+    (usage.provider !== manifest.providerA && usage.provider !== manifest.providerB)
+  ) {
+    return "usage identity does not match the current manifest and epoch";
+  }
+  let units: bigint;
+  let unitPrice: bigint;
+  let fee: bigint;
+  let limit: bigint;
+  try {
+    units = storedUint(usage.units, "usage units");
+    unitPrice = storedUint(usage.unit_price, "usage unit price");
+    fee = storedUint(usage.fee, "usage fee");
+    limit = storedUint(usage.limit_amount, "usage limit");
+  } catch (error) {
+    return error instanceof Error ? error.message : "stored usage numbers are invalid";
+  }
+  if (units <= 0n || unitPrice <= 0n) return "usage units and unit price must be positive";
+  if (fee <= 0n || limit <= 0n) return "usage fee and reserved limit must be positive";
+  const computed = units * unitPrice;
+  if (computed >= MAX_UINT256) return "recomputed fee overflows uint256";
+  if (computed !== fee) {
+    return `stored fee ${usage.fee} does not equal units × unitPrice ${computed.toString()}`;
+  }
+  if (fee > limit) return "stored fee exceeds the first-delivery reserved limit";
+
+  let recorded: unknown;
+  try {
+    recorded = JSON.parse(usage.result_json);
+  } catch {
+    return "first-delivery result_json is malformed";
+  }
+  if (!isRecord(recorded)) return "first-delivery result_json is not an object";
+  const expected: Record<string, string> = {
+    requestId: usage.request_id,
+    provider: usage.provider,
+    units: usage.units,
+    unitPrice: usage.unit_price,
+    fee: usage.fee,
+    limit: usage.limit_amount
+  };
+  for (const [field, value] of Object.entries(expected)) {
+    if (recorded[field] !== value) {
+      return `first-delivery result_json.${field} does not match the usage row`;
+    }
+  }
+  return null;
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -310,8 +370,9 @@ export class Orchestrator {
     this.reconcileProvider(key);
     const { request } = parsed;
     const existing = this.store.findUsages(request.requestId);
-    if (existing.length > 1) {
-      throw new ActorError("INTEGRITY", "requestId exists in both merchant databases");
+    const decisions = this.store.findDecisions(request.requestId);
+    if (existing.length + decisions.length > 1) {
+      throw new ActorError("INTEGRITY", "requestId has more than one local outcome record");
     }
     if (existing.length === 1) {
       const found = existing[0];
@@ -319,6 +380,16 @@ export class Orchestrator {
         throw new ActorError("CONFLICT", "requestId was already used with different parameters");
       }
       return usageOf(found.row);
+    }
+    if (decisions.length === 1) {
+      const found = decisions[0];
+      if (found.key !== key || !this.sameDecision(found.row, parsed)) {
+        throw new ActorError("CONFLICT", "requestId was already rejected with different parameters");
+      }
+      if (found.row.outcome !== "OVER_LIMIT") {
+        throw new ActorError("INTEGRITY", "local request decision has an unknown outcome");
+      }
+      throw new ActorError("OVER_LIMIT", "computed fee exceeds the reserved limit");
     }
 
     const currentRows = this.store.listUsage(key, this.manifest.user, this.epoch);
@@ -339,7 +410,17 @@ export class Orchestrator {
     }
 
     if (BigInt(parsed.fee) > BigInt(request.limit)) {
-      this.store.recordAnomaly(key, request.requestId, "OVER_LIMIT", {
+      const decision: NewRequestDecision = {
+        request_id: request.requestId,
+        user: this.manifest.user,
+        epoch: this.epoch,
+        provider: request.provider,
+        limit_amount: request.limit,
+        units: parsed.units,
+        unit_price: parsed.unitPrice,
+        fee: parsed.fee
+      };
+      this.store.recordOverLimit(key, decision, {
         limit: request.limit,
         units: parsed.units,
         unitPrice: parsed.unitPrice,
@@ -358,14 +439,22 @@ export class Orchestrator {
         `gateway already holds request ${request.requestId} in status ${reserved.status}`
       );
     }
+    if (!(await this.accountAllowsProgress())) {
+      throw new ActorError(
+        "UNVERIFIABLE",
+        "account, epoch or session is not currently allowed to process this reservation"
+      );
+    }
 
     const resultJson = JSON.stringify({
       requestId: request.requestId,
       provider: request.provider,
       units: parsed.units,
       unitPrice: parsed.unitPrice,
-      fee: parsed.fee
+      fee: parsed.fee,
+      limit: request.limit
     });
+    const declining = parsed.mode === "DECLINE";
     const newRow: NewUsageRow = {
       request_id: request.requestId,
       user: this.manifest.user,
@@ -376,16 +465,16 @@ export class Orchestrator {
       unit_price: parsed.unitPrice,
       fee: parsed.fee,
       result_json: resultJson,
-      state: "VERIFYING",
-      stage: "DELIVERED",
-      mode: parsed.mode
+      state: declining ? "UNSIGNED" : "VERIFYING",
+      stage: declining ? "REFUSING" : "DELIVERED",
+      mode: parsed.mode,
+      notice_reason: declining ? "DECLINED" : null
     };
     this.store.insertUsage(key, newRow);
     let usage = this.requireUsage(key, request.requestId);
 
     if (parsed.mode === "DECLINE") {
-      this.store.setUsageStage(key, request.requestId, "UNSIGNED", "REFUSING", null);
-      const outcome = await this.sendRefusal(key, request.requestId);
+      const outcome = await this.sendRefusal(key, request.requestId, "DECLINED");
       if (outcome === "uncertain") {
         throw new ActorError("UNVERIFIABLE", "refusal was not acknowledged; recover can retry it");
       }
@@ -393,7 +482,22 @@ export class Orchestrator {
       return usageOf(usage);
     }
 
-    const pending = await this.issueAndStorePending(key, usage);
+    let pending: PendingTicket;
+    try {
+      pending = await this.issueAndStorePending(key, usage);
+    } catch (error) {
+      if (isSignerTimeoutError(error)) {
+        const outcome = await this.sendRefusal(key, request.requestId, "TIMEOUT");
+        if (outcome === "uncertain") {
+          throw new ActorError(
+            "UNVERIFIABLE",
+            "signer timed out and the timeout refusal was not acknowledged; recover can retry it"
+          );
+        }
+        return usageOf(this.requireUsage(key, request.requestId));
+      }
+      throw error;
+    }
     if (parsed.mode === "DROP_REPLY") {
       await this.confirmPending(key, pending, "drop");
     } else {
@@ -414,6 +518,18 @@ export class Orchestrator {
     );
   }
 
+  private sameDecision(row: RequestDecisionRow, parsed: ValidatedCall): boolean {
+    return (
+      row.user === this.manifest.user &&
+      row.epoch === this.epoch &&
+      row.provider === parsed.request.provider &&
+      row.limit_amount === parsed.request.limit &&
+      row.units === parsed.units &&
+      row.unit_price === parsed.unitPrice &&
+      row.fee === parsed.fee
+    );
+  }
+
   private async reserveWithRecovery(request: Reservation): Promise<Receipt> {
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -423,12 +539,14 @@ export class Orchestrator {
       } catch (error) {
         if (!isAmbiguousError(error)) throw error;
         lastError = error;
+        // A lookup can say that an id exists, but it cannot prove that the stored
+        // reservation carries this request's full parameters. Treat it as a hint
+        // and always send the complete request through reserve again.
         try {
-          const looked = parseReceipt(
+          parseReceipt(
             await this.gateway.lookup(request.requestId),
             request.requestId
           );
-          return looked;
         } catch (lookupError) {
           if (errorCode(lookupError) === "NOT_FOUND") continue;
           if (isAmbiguousError(lookupError)) continue;
@@ -440,6 +558,11 @@ export class Orchestrator {
   }
 
   private async issueAndStorePending(key: ProviderKey, usage: UsageRow): Promise<PendingTicket> {
+    if (usage.stage !== "DELIVERED" && usage.stage !== "UNSIGNED") {
+      throw new ActorError("INTEGRITY", `usage ${usage.request_id} is not in a signable stage`);
+    }
+    const checked = this.requireValidUsage(key, usage.request_id);
+    const currentUsage = checked.row;
     const client = this.store.getSigningState(key);
     if (client === undefined) {
       throw new ActorError("INTEGRITY", "client signing state is missing");
@@ -448,37 +571,64 @@ export class Orchestrator {
       throw new ActorError("PAIR_PENDING", "a pending ticket already exists for this merchant");
     }
     const progress = this.progressOf(client);
-    const fee = storedUint(usage.fee, "usage fee");
     const nonce = progress.lastNonce + 1n;
-    const cumulative = progress.cumulativeAmount + fee;
+    const cumulative = progress.cumulativeAmount + checked.fee;
     if (nonce >= MAX_UINT256 || cumulative >= MAX_UINT256) {
       throw new ActorError("INTEGRITY", "ticket nonce or cumulative amount overflows uint256");
     }
     const voucher: Voucher = {
       user: this.manifest.user,
-      provider: usage.provider,
+      provider: currentUsage.provider,
       epoch: this.epoch,
       nonce: nonce.toString(),
       cumulativeAmount: cumulative.toString()
     };
-    const signed = await issueVoucher(this.manifest, this.session, voucher);
+    // Once we await the signer, a crash leaves the signature outcome unknown.
+    // Record a TIMEOUT notice before that await so recovery reports it instead
+    // of silently issuing another ticket.
+    this.store.setUsageStage(key, usage.request_id, "VERIFYING", "REFUSING", null, "TIMEOUT");
+    let signed: { ticket: SignedVoucher; digest: string };
+    try {
+      signed = await issueVoucher(this.manifest, this.session, voucher);
+    } catch (error) {
+      if (isSignerTimeoutError(error)) {
+        this.store.setUsageStage(key, usage.request_id, "UNSIGNED", "REFUSING", null, "TIMEOUT");
+        throw error;
+      }
+      // A deterministic signer/verification failure did not produce a usable
+      // ticket. Put the row back into its previous signable state so correcting
+      // the injected signer still allows one normal recovery attempt.
+      this.store.setUsageStage(
+        key,
+        usage.request_id,
+        currentUsage.state,
+        currentUsage.stage,
+        currentUsage.error_code,
+        currentUsage.notice_reason
+      );
+      if (error instanceof ActorError) throw error;
+      throw new ActorError(
+        "INTEGRITY",
+        `session signer failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
     const ticketJson = JSON.stringify(signed.ticket);
-    this.store.savePendingTicket(key, usage.request_id, ticketJson, signed.digest);
+    this.store.savePendingTicket(key, currentUsage.request_id, ticketJson, signed.digest);
     this.store.saveSigningState(key, {
       user: this.manifest.user,
       epoch: this.epoch,
-      provider: usage.provider,
+      provider: currentUsage.provider,
       last_nonce: voucher.nonce,
       cumulative_amount: voucher.cumulativeAmount,
-      pending_id: usage.request_id,
+      pending_id: currentUsage.request_id,
       pending_ticket_json: ticketJson
     });
     return {
-      id: usage.request_id,
+      id: currentUsage.request_id,
       ticket: signed.ticket,
       ticketJson,
       digest: signed.digest,
-      fee: usage.fee
+      fee: currentUsage.fee
     };
   }
 
@@ -487,12 +637,18 @@ export class Orchestrator {
     pending: PendingTicket,
     intent: "apply" | "drop"
   ): Promise<void> {
+    this.requireValidUsage(key, pending.id);
     let receipt: Receipt;
     try {
-      receipt = parseReceipt(
-        await this.gateway.confirm(pending.id, { fee: pending.fee, ticket: pending.ticket }),
-        pending.id
-      );
+      const response = await this.gateway.confirm(pending.id, {
+        fee: pending.fee,
+        ticket: pending.ticket
+      });
+      // DROP_REPLY waits for the real call but deliberately discards every
+      // successful response field. In particular, its digest must not decide
+      // the local state; only a later recovery lookup may do that.
+      if (intent === "drop") return;
+      receipt = parseReceipt(response, pending.id);
     } catch (error) {
       if (error instanceof ActorError) throw error;
       if (isAmbiguousError(error)) return;
@@ -517,11 +673,18 @@ export class Orchestrator {
       throw new ActorError("INTEGRITY", "gateway digest does not match the locally signed ticket");
     }
 
-    if (intent === "drop") return;
     this.finalizeAccepted(key, pending);
   }
 
   private finalizeAccepted(key: ProviderKey, pending: PendingTicket): void {
+    const checked = this.requireValidUsage(key, pending.id);
+    if (checked.row.fee !== pending.fee) {
+      this.markAnomaly(key, pending.id, "DELIVERY_CHANGED", {
+        expected: pending.fee,
+        actual: checked.row.fee
+      });
+      throw new ActorError("INTEGRITY", "delivery evidence changed while confirming the ticket");
+    }
     this.store.acceptPendingTicket(key, pending.id, pending.digest);
     const accepted = this.store.getTicketSlot(key);
     if (
@@ -560,6 +723,7 @@ export class Orchestrator {
     if (usage.stage === "EXPIRED") {
       throw new ActorError("EXPIRED", `request ${usage.request_id} has expired`);
     }
+    this.requireValidUsage(key, usage.request_id);
 
     let receipt: Receipt;
     try {
@@ -602,29 +766,89 @@ export class Orchestrator {
       if (pending === null) {
         throw new ActorError("INTEGRITY", "ticketed usage is missing its pending ticket");
       }
-      if (!(await this.accountIsActive())) return usageOf(usage);
+      if (!(await this.accountAllowsProgress())) return usageOf(usage);
       await this.confirmPending(key, pending, "apply");
       return usageOf(this.requireUsage(key, usage.request_id));
     }
 
     let current = usage;
-    if (current.stage === "REFUSING") {
-      if (receipt.status === "AWAITING_SIGNATURE") {
-        this.store.setUsageStage(key, current.request_id, "UNSIGNED", "UNSIGNED", null);
-        current = this.requireUsage(key, current.request_id);
+    let refusalVerified = receipt.status === "AWAITING_SIGNATURE";
+    const legacyDecline =
+      current.mode === "DECLINE" && current.stage === "DELIVERED";
+    if (current.stage === "REFUSING" || legacyDecline) {
+      let reason: NoticeReason;
+      if (current.mode === "DECLINE") {
+        reason = "DECLINED";
+      } else if (
+        current.notice_reason === "DECLINED" ||
+        current.notice_reason === "TIMEOUT"
+      ) {
+        reason = current.notice_reason;
       } else {
-        const outcome = await this.sendRefusal(key, current.request_id);
-        if (outcome === "uncertain") return usageOf(this.requireUsage(key, current.request_id));
+        this.markAnomaly(key, current.request_id, "MISSING_NOTICE_REASON", {
+          stage: current.stage,
+          mode: current.mode
+        });
+        throw new ActorError("INTEGRITY", "refusing request has no persisted notice reason");
+      }
+      if (legacyDecline || current.notice_reason === null) {
+        this.store.setUsageStage(
+          key,
+          current.request_id,
+          "UNSIGNED",
+          "REFUSING",
+          null,
+          reason
+        );
         current = this.requireUsage(key, current.request_id);
       }
+      if (refusalVerified) {
+        this.store.setUsageStage(key, current.request_id, "UNSIGNED", "UNSIGNED");
+        current = this.requireUsage(key, current.request_id);
+      } else {
+        const outcome = await this.sendRefusal(key, current.request_id, reason);
+        current = this.requireUsage(key, current.request_id);
+        if (outcome === "uncertain") return usageOf(current);
+        refusalVerified = true;
+      }
+    }
+
+    // Older DECLINE rows (and an old interrupted transition) can say UNSIGNED
+    // while the gateway still has RESERVED. Re-establish the refusal notice
+    // before allowing any new signature.
+    if (
+      current.mode === "DECLINE" &&
+      current.stage === "UNSIGNED" &&
+      !refusalVerified
+    ) {
+      this.store.setUsageStage(
+        key,
+        current.request_id,
+        "UNSIGNED",
+        "REFUSING",
+        null,
+        "DECLINED"
+      );
+      const outcome = await this.sendRefusal(key, current.request_id, "DECLINED");
+      current = this.requireUsage(key, current.request_id);
+      if (outcome === "uncertain") return usageOf(current);
     }
 
     if (current.stage !== "DELIVERED" && current.stage !== "UNSIGNED") {
       throw new ActorError("INTEGRITY", `cannot recover request in stage ${current.stage}`);
     }
-    if (!(await this.accountIsActive())) return usageOf(current);
+    if (!(await this.accountAllowsProgress())) return usageOf(current);
 
-    const pending = await this.issueAndStorePending(key, current);
+    let pending: PendingTicket;
+    try {
+      pending = await this.issueAndStorePending(key, current);
+    } catch (error) {
+      if (isSignerTimeoutError(error)) {
+        await this.sendRefusal(key, current.request_id, "TIMEOUT");
+        return usageOf(this.requireUsage(key, current.request_id));
+      }
+      throw error;
+    }
     await this.confirmPending(key, pending, "apply");
     return usageOf(this.requireUsage(key, current.request_id));
   }
@@ -649,12 +873,13 @@ export class Orchestrator {
 
   private async sendRefusal(
     key: ProviderKey,
-    requestId: string
+    requestId: string,
+    reason: NoticeReason
   ): Promise<"refused" | "uncertain"> {
     let receipt: Receipt;
     try {
       receipt = parseReceipt(
-        await this.gateway.refuse(requestId, { reason: "DECLINED" }),
+        await this.gateway.refuse(requestId, { reason }),
         requestId
       );
     } catch (error) {
@@ -680,7 +905,7 @@ export class Orchestrator {
     throw new ActorError("INTEGRITY", `unexpected refuse receipt status ${receipt.status}`);
   }
 
-  private async accountIsActive(): Promise<boolean> {
+  private async accountAllowsProgress(): Promise<boolean> {
     let account: unknown;
     try {
       account = await this.gateway.account(this.manifest.user);
@@ -689,16 +914,49 @@ export class Orchestrator {
       throw error;
     }
     if (!isRecord(account)) throw new ActorError("INTEGRITY", "gateway account response is malformed");
-    if (typeof account.user === "string") {
-      if (normalizeAddress(account.user, "account.user") !== this.manifest.user) {
-        throw new ActorError("INTEGRITY", "gateway account response belongs to a different user");
-      }
+    if (
+      typeof account.user !== "string" ||
+      typeof account.session !== "string" ||
+      typeof account.runId !== "string" ||
+      typeof account.epoch !== "string" ||
+      typeof account.phase !== "string" ||
+      typeof account.gate !== "string"
+    ) {
+      throw new ActorError("INTEGRITY", "gateway account response is missing identity fields");
     }
-    if (account.epoch !== undefined && String(account.epoch) !== this.epoch) return false;
-    if (account.gate === "UNAVAILABLE" || account.gate === "FROZEN" || account.gate === "CLOSED") {
+    let accountUser: string;
+    let accountSession: string;
+    try {
+      accountUser = normalizeAddress(account.user, "account.user");
+      accountSession = normalizeAddress(account.session, "account.session");
+    } catch {
+      throw new ActorError("INTEGRITY", "gateway account response has malformed addresses");
+    }
+    if (accountUser !== this.manifest.user) {
+      throw new ActorError("INTEGRITY", "gateway account response belongs to a different user");
+    }
+    if (
+      account.runId !== this.manifest.runId ||
+      account.epoch !== this.epoch ||
+      accountSession !== this.manifest.session
+    ) {
       return false;
     }
-    return account.phase === "ACTIVE";
+    if (account.phase !== "ACTIVE") return false;
+    return account.gate === "OPEN" || account.gate === "PAUSED" || account.gate === "CLOSING";
+  }
+
+  private requireValidUsage(key: ProviderKey, requestId: string): { row: UsageRow; fee: bigint } {
+    const row = this.requireUsage(key, requestId);
+    const problem = deliveryEvidenceProblem(row, this.manifest, this.epoch);
+    if (problem !== null) {
+      this.markAnomaly(key, requestId, "INVALID_DELIVERY_EVIDENCE", { message: problem });
+      throw new ActorError(
+        "INTEGRITY",
+        `stored delivery evidence for ${requestId} is inconsistent: ${problem}`
+      );
+    }
+    return { row, fee: BigInt(row.fee) };
   }
 
   private markAnomaly(key: ProviderKey, requestId: string, code: string, detail: unknown): void {

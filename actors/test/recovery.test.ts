@@ -28,7 +28,7 @@ test("D DECLINE → UNSIGNED → recover：活跃期补签只收一次，票号�
     assert.equal(recovered.state, "ACCEPTED");
     assert.equal(fx.gateway.calls.refuse, 1);
     assert.equal(fx.gateway.calls.confirm, 1);
-    assert.equal(fx.gateway.calls.account, 1);
+    assert.equal(fx.gateway.calls.account, 2);
     assert.equal(fx.gateway.calls.lookup, 1);
     assert.equal(fx.gateway.calls.reserve, 1);
     assert.equal(fx.gateway.calls.prepareClose, 0);
@@ -200,7 +200,7 @@ test("D 确认超时：未登记时 recover 原样重发同一张票，不重新
     assert.equal(fx.gateway.calls.confirm, 1);
     assert.equal(fx.gateway.calls.reserve, 1);
     assert.equal(fx.gateway.calls.lookup, 1);
-    assert.equal(fx.gateway.calls.account, 1);
+    assert.equal(fx.gateway.calls.account, 2);
     assert.equal((await fx.actors.history(fx.provider("A"))).length, 1);
     assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.nonce, "1");
     assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.cumulativeAmount, "4500");
@@ -236,7 +236,7 @@ test("D 确认已落账但回复丢失：旧票保留，recover 查摘要后换�
     assert.equal(recovered.state, "ACCEPTED");
     assert.equal(fx.gateway.calls.confirm, 1);
     assert.equal(fx.gateway.calls.lookup, 1);
-    assert.equal(fx.gateway.calls.account, 0);
+    assert.equal(fx.gateway.calls.account, 1);
     assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.cumulativeAmount, "4500");
     assert.equal((await fx.actors.history(fx.provider("A"))).length, 1);
   } finally {
@@ -335,7 +335,7 @@ test("D 冻结竞态：未登记的 pending 不再重发或新签；已 CONFIRME
     const frozen = await fx.actors.recover(call.request.requestId);
     assert.equal(frozen.state, "VERIFYING");
     assert.equal(fx.gateway.calls.confirm, 0);
-    assert.equal(fx.gateway.calls.account, 1);
+    assert.equal(fx.gateway.calls.account, 2);
     assert.equal(await fx.actors.latest(fx.provider("A")), null);
 
     // A previously confirmed 4500 ticket remains usable after the gateway is already frozen.

@@ -33,6 +33,13 @@ export type GatewayCalls = {
   prepareClose: number;
 };
 
+export type GatewayTrace = {
+  attempts: GatewayCalls;
+  events: string[];
+  reserveInputs: Reservation[];
+  refuseInputs: Array<{ requestId: string; reason: "DECLINED" | "TIMEOUT" }>;
+};
+
 type LedgerEntry = { nonce: bigint; total: bigint };
 type PairKey = string;
 
@@ -278,6 +285,57 @@ export function wrapGateway(base: Gateway, overrides: Partial<Gateway>): Gateway
     prepareClose: (user, epoch) => base.prepareClose(user, epoch),
     ...overrides
   };
+}
+
+export function traceGateway(base: Gateway): { gateway: Gateway; trace: GatewayTrace } {
+  const trace: GatewayTrace = {
+    attempts: {
+      reserve: 0,
+      confirm: 0,
+      lookup: 0,
+      refuse: 0,
+      account: 0,
+      prepareClose: 0
+    },
+    events: [],
+    reserveInputs: [],
+    refuseInputs: []
+  };
+  const gateway: Gateway = {
+    reserve: async (input) => {
+      trace.attempts.reserve += 1;
+      trace.events.push("reserve");
+      trace.reserveInputs.push(structuredClone(input));
+      return base.reserve(input);
+    },
+    confirm: async (id, input) => {
+      trace.attempts.confirm += 1;
+      trace.events.push("confirm");
+      return base.confirm(id, input);
+    },
+    lookup: async (id) => {
+      trace.attempts.lookup += 1;
+      trace.events.push("lookup");
+      return base.lookup(id);
+    },
+    refuse: async (id, input) => {
+      trace.attempts.refuse += 1;
+      trace.events.push(`refuse:${input.reason}`);
+      trace.refuseInputs.push({ requestId: id, reason: input.reason });
+      return base.refuse(id, input);
+    },
+    account: async (user) => {
+      trace.attempts.account += 1;
+      trace.events.push("account");
+      return base.account(user);
+    },
+    prepareClose: async (user, epoch) => {
+      trace.attempts.prepareClose += 1;
+      trace.events.push("prepareClose");
+      return base.prepareClose(user, epoch);
+    }
+  };
+  return { gateway, trace };
 }
 
 export function offlineGateway(): Gateway {

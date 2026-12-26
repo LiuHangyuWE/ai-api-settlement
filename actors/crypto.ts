@@ -11,6 +11,25 @@ export type CloseSigners = {
   B: SignerLike;
 };
 
+export function isSignerTimeoutError(error: unknown, depth = 0): boolean {
+  if (depth > 3 || typeof error !== "object" || error === null) return false;
+  const record = error as Record<string, unknown>;
+  if (
+    record.name === "TimeoutError" ||
+    record.name === "AbortError" ||
+    record.code === "ETIMEDOUT" ||
+    record.code === "UND_ERR_CONNECT_TIMEOUT" ||
+    record.code === "UND_ERR_HEADERS_TIMEOUT" ||
+    record.code === "UND_ERR_BODY_TIMEOUT"
+  ) {
+    return true;
+  }
+  if (typeof record.message === "string" && /timed out|timeout/i.test(record.message)) {
+    return true;
+  }
+  return "cause" in record && isSignerTimeoutError(record.cause, depth + 1);
+}
+
 export function voucherRecoveredAddress(manifest: Manifest, ticket: SignedVoucher): string {
   let recovered: string;
   try {
@@ -41,6 +60,7 @@ export async function issueVoucher(
   try {
     signature = await session.signTypedData(domain(manifest), voucherTypes, voucher);
   } catch (error) {
+    if (isSignerTimeoutError(error)) throw error;
     throw new ActorError(
       "INTEGRITY",
       `session signer failed: ${error instanceof Error ? error.message : String(error)}`

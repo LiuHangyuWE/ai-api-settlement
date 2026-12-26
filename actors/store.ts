@@ -3,11 +3,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Manifest, UInt } from "../protocol/v1.ts";
 import type { CallMode, ProviderKey } from "./validation.ts";
-import { ActorError, PROVIDER_KEYS, providerAddress } from "./validation.ts";
+import { ActorError, PROVIDER_KEYS, isRecord, providerAddress } from "./validation.ts";
 
 export const SCHEMA_VERSION = 1;
 
 export type UsageState = "UNSIGNED" | "VERIFYING" | "ACCEPTED";
+export type NoticeReason = "DECLINED" | "TIMEOUT";
 export type UsageStage =
   | "DELIVERED"
   | "REFUSING"
@@ -41,6 +42,7 @@ export interface UsageRow {
   stage: UsageStage;
   mode: CallMode;
   error_code: string | null;
+  notice_reason: NoticeReason | null;
 }
 
 export interface TicketSlotRow {
@@ -55,7 +57,27 @@ export interface TicketSlotRow {
   pending_digest: string | null;
 }
 
-export type NewUsageRow = Omit<UsageRow, "error_code"> & { error_code?: string | null };
+export type NewUsageRow = Omit<UsageRow, "error_code" | "notice_reason"> & {
+  error_code?: string | null;
+  notice_reason?: NoticeReason | null;
+};
+
+export interface RequestDecisionRow {
+  request_id: string;
+  user: string;
+  epoch: string;
+  provider: string;
+  limit_amount: string;
+  units: string;
+  unit_price: string;
+  fee: string;
+  outcome: "OVER_LIMIT";
+  created_at: string;
+}
+
+export type NewRequestDecision = Omit<RequestDecisionRow, "outcome" | "created_at">;
+
+export const PROVIDER_STORAGE_REVISION = 2;
 
 const CLIENT_SCHEMA = `
 CREATE TABLE deployment (
@@ -84,20 +106,10 @@ CREATE TABLE signing_state (
 );
 `;
 
-const PROVIDER_SCHEMA = `
-CREATE TABLE deployment (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  run_id TEXT NOT NULL,
-  chain_id TEXT NOT NULL,
-  vault TEXT NOT NULL,
-  schema_version INTEGER NOT NULL,
-  user TEXT NOT NULL,
-  provider TEXT NOT NULL,
-  provider_a TEXT NOT NULL,
-  provider_b TEXT NOT NULL
-);
-CREATE TABLE usage_log (
-  request_id TEXT PRIMARY KEY,
+function providerUsageTable(name: string): string {
+  return `
+CREATE TABLE ${name} (
+  request_id TEXT NOT NULL PRIMARY KEY,
   user TEXT NOT NULL,
   epoch TEXT NOT NULL,
   provider TEXT NOT NULL,
@@ -111,8 +123,24 @@ CREATE TABLE usage_log (
     'DELIVERED', 'REFUSING', 'UNSIGNED', 'TICKETED', 'ACCEPTED', 'EXPIRED', 'ANOMALY'
   )),
   mode TEXT NOT NULL CHECK (mode IN ('SIGN', 'DECLINE', 'DROP_REPLY')),
-  error_code TEXT
+  error_code TEXT,
+  notice_reason TEXT CHECK (notice_reason IS NULL OR notice_reason IN ('DECLINED', 'TIMEOUT'))
+);`;
+}
+
+const PROVIDER_SCHEMA = `
+CREATE TABLE deployment (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  run_id TEXT NOT NULL,
+  chain_id TEXT NOT NULL,
+  vault TEXT NOT NULL,
+  schema_version INTEGER NOT NULL,
+  user TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  provider_a TEXT NOT NULL,
+  provider_b TEXT NOT NULL
 );
+${providerUsageTable("usage_log")}
 CREATE INDEX usage_pair_idx ON usage_log (user, epoch, provider);
 CREATE TABLE ticket_slot (
   user TEXT NOT NULL,
@@ -144,10 +172,42 @@ CREATE TABLE anomaly_log (
   detail_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE request_decision (
+  request_id TEXT NOT NULL PRIMARY KEY,
+  user TEXT NOT NULL,
+  epoch TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  limit_amount TEXT NOT NULL,
+  units TEXT NOT NULL,
+  unit_price TEXT NOT NULL,
+  fee TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('OVER_LIMIT')),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE store_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 const CLIENT_TABLES = ["deployment", "signing_state"];
 const PROVIDER_TABLES = ["deployment", "usage_log", "ticket_slot", "anomaly_log"];
+const USAGE_COLUMNS = [
+  "request_id",
+  "user",
+  "epoch",
+  "provider",
+  "limit_amount",
+  "units",
+  "unit_price",
+  "fee",
+  "result_json",
+  "state",
+  "stage",
+  "mode",
+  "error_code",
+  "notice_reason"
+];
 
 function transaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec("BEGIN IMMEDIATE");
@@ -195,6 +255,151 @@ function requireTables(db: DatabaseSync, required: readonly string[], label: str
     if (!found.has(name)) {
       throw new ActorError("INTEGRITY", `${label} is not a compatible schema v1 database (missing ${name})`);
     }
+  }
+}
+
+function unixSeconds(now = Date.now()): string {
+  return Math.floor(now / 1000).toString();
+}
+
+function normalizeStoredTimestamp(value: string, label: string): string {
+  if (/^(0|[1-9][0-9]*)$/.test(value)) return value;
+  if (/^[0-9]+$/.test(value)) return BigInt(value).toString();
+  const milliseconds = Date.parse(value);
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) {
+    throw new ActorError("INTEGRITY", `${label} contains an invalid timestamp`);
+  }
+  return Math.floor(milliseconds / 1000).toString();
+}
+
+function tableColumns(db: DatabaseSync, table: string): Array<{ name: string; notnull: number }> {
+  return db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+    notnull: number;
+  }>;
+}
+
+function migrateLegacyProviderDatabase(db: DatabaseSync): void {
+  const before = tableColumns(db, "usage_log");
+  if (before.some((column) => column.name === "request_id" && Number(column.notnull) !== 1)) {
+    const nullIds = db
+      .prepare("SELECT COUNT(*) AS count FROM usage_log WHERE request_id IS NULL")
+      .get() as { count: number };
+    if (Number(nullIds.count) !== 0) {
+      throw new ActorError("INTEGRITY", "usage_log has NULL request_id values and cannot be migrated");
+    }
+  }
+  const hasNotice = before.some((column) => column.name === "notice_reason");
+  const uses = hasNotice ? "notice_reason" : "NULL";
+  const columns = USAGE_COLUMNS.join(", ");
+
+  // Rebuilding a table cannot change foreign_keys inside a transaction. Disable the
+  // checks only while the new table is created and verified, then restore them.
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    transaction(db, () => {
+      db.exec("DROP TABLE IF EXISTS usage_log__migrating");
+      db.exec(providerUsageTable("usage_log__migrating"));
+      db.exec(
+        `INSERT INTO usage_log__migrating (${columns})
+         SELECT ${columns.split(", ").map((name) => (name === "notice_reason" ? uses : name)).join(", ")}
+         FROM usage_log`
+      );
+      db.exec("DROP TABLE usage_log");
+      db.exec("ALTER TABLE usage_log__migrating RENAME TO usage_log");
+      db.exec("CREATE INDEX usage_pair_idx ON usage_log (user, epoch, provider)");
+
+      // Pending DECLINE intent existed before notice_reason was introduced.
+      db.exec(
+        `UPDATE usage_log
+         SET notice_reason = 'DECLINED'
+         WHERE stage = 'REFUSING' AND mode = 'DECLINE' AND notice_reason IS NULL`
+      );
+
+      // Old result_json predates the immutable limit copy. Backfill it once, from
+      // the row before this migration, never again after storage_revision is set.
+      const rows = db
+        .prepare("SELECT request_id, limit_amount, result_json FROM usage_log")
+        .all() as Array<{ request_id: string; limit_amount: string; result_json: string }>;
+      const updateEvidence = db.prepare("UPDATE usage_log SET result_json = ? WHERE request_id = ?");
+      for (const row of rows) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(row.result_json);
+        } catch {
+          continue;
+        }
+        if (isRecord(parsed) && parsed.limit === undefined) {
+          parsed.limit = row.limit_amount;
+          updateEvidence.run(JSON.stringify(parsed), row.request_id);
+        }
+      }
+
+      // The old anomaly writer used ISO strings. Preserve the instant in whole seconds.
+      const timestamps = db
+        .prepare("SELECT id, created_at FROM anomaly_log")
+        .all() as Array<{ id: number; created_at: string }>;
+      const updateTimestamp = db.prepare("UPDATE anomaly_log SET created_at = ? WHERE id = ?");
+      for (const row of timestamps) {
+        updateTimestamp.run(normalizeStoredTimestamp(row.created_at, "anomaly_log.created_at"), row.id);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS request_decision (
+          request_id TEXT NOT NULL PRIMARY KEY,
+          user TEXT NOT NULL,
+          epoch TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          limit_amount TEXT NOT NULL,
+          units TEXT NOT NULL,
+          unit_price TEXT NOT NULL,
+          fee TEXT NOT NULL,
+          outcome TEXT NOT NULL CHECK (outcome IN ('OVER_LIMIT')),
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS store_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+      `);
+      db.prepare(
+        `INSERT INTO store_meta (key, value) VALUES ('storage_revision', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      ).run(String(PROVIDER_STORAGE_REVISION));
+
+      const violations = db.prepare("PRAGMA foreign_key_check").all();
+      if (violations.length !== 0) {
+        throw new ActorError("INTEGRITY", "provider database has foreign key violations after migration");
+      }
+    });
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
+function verifyProviderStorageRevision(db: DatabaseSync, label: string): void {
+  const tables = new Set(tableNames(db));
+  if (!tables.has("store_meta")) {
+    migrateLegacyProviderDatabase(db);
+    return;
+  }
+  const row = db
+    .prepare("SELECT value FROM store_meta WHERE key = 'storage_revision'")
+    .get() as { value?: string } | undefined;
+  if (row?.value === undefined) {
+    migrateLegacyProviderDatabase(db);
+    return;
+  }
+  if (row.value !== String(PROVIDER_STORAGE_REVISION)) {
+    throw new ActorError("INTEGRITY", `${label} has an unsupported local storage revision`);
+  }
+  if (!tables.has("request_decision")) {
+    throw new ActorError("INTEGRITY", `${label} is missing its request decision table`);
+  }
+  const columns = tableColumns(db, "usage_log");
+  const requestId = columns.find((column) => column.name === "request_id");
+  if (requestId === undefined || Number(requestId.notnull) !== 1) {
+    throw new ActorError("INTEGRITY", `${label} usage_log.request_id is not NOT NULL`);
   }
 }
 
@@ -273,11 +478,15 @@ function initProviderDatabase(db: DatabaseSync, manifest: Manifest, key: Provide
         manifest.providerA,
         manifest.providerB
       );
+      db.prepare(
+        "INSERT INTO store_meta (key, value) VALUES ('storage_revision', ?)"
+      ).run(String(PROVIDER_STORAGE_REVISION));
     });
     return;
   }
   requireTables(db, PROVIDER_TABLES, `${key}.sqlite`);
   verifyDeployment(db, manifest, key);
+  verifyProviderStorageRevision(db, `${key}.sqlite`);
 }
 
 export class ActorStore {
@@ -390,6 +599,18 @@ export class ActorStore {
     return found;
   }
 
+  findDecisions(requestId: string): Array<{ key: ProviderKey; row: RequestDecisionRow }> {
+    this.assertOpen();
+    const found: Array<{ key: ProviderKey; row: RequestDecisionRow }> = [];
+    for (const key of PROVIDER_KEYS) {
+      const row = this.providerDb(key)
+        .prepare("SELECT * FROM request_decision WHERE request_id = ?")
+        .get(requestId) as unknown as RequestDecisionRow | undefined;
+      if (row !== undefined) found.push({ key, row });
+    }
+    return found;
+  }
+
   listUsage(key: ProviderKey, user: string, epoch: UInt): UsageRow[] {
     return this.providerDb(key)
       .prepare(
@@ -405,8 +626,8 @@ export class ActorStore {
       .prepare(
         `INSERT INTO usage_log
           (request_id, user, epoch, provider, limit_amount, units, unit_price, fee,
-           result_json, state, stage, mode, error_code)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           result_json, state, stage, mode, error_code, notice_reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         row.request_id,
@@ -421,7 +642,8 @@ export class ActorStore {
         row.state,
         row.stage,
         row.mode,
-        row.error_code ?? null
+        row.error_code ?? null,
+        row.notice_reason ?? null
       );
   }
 
@@ -430,15 +652,16 @@ export class ActorStore {
     requestId: string,
     state: UsageState,
     stage: UsageStage,
-    errorCode: string | null = null
+    errorCode: string | null = null,
+    noticeReason: NoticeReason | null = null
   ): void {
     const result = this.providerDb(key)
       .prepare(
         `UPDATE usage_log
-         SET state = ?, stage = ?, error_code = ?
+         SET state = ?, stage = ?, error_code = ?, notice_reason = ?
          WHERE request_id = ?`
       )
-      .run(state, stage, errorCode, requestId);
+      .run(state, stage, errorCode, noticeReason, requestId);
     if (Number(result.changes) !== 1) {
       throw new ActorError("INTEGRITY", `usage row ${requestId} was not updated`);
     }
@@ -484,7 +707,7 @@ export class ActorStore {
       ).run(requestId, ticketJson, digest, this.manifest.user, this.epoch, usage.provider);
       db.prepare(
         `UPDATE usage_log
-         SET state = 'VERIFYING', stage = 'TICKETED', error_code = NULL
+         SET state = 'VERIFYING', stage = 'TICKETED', error_code = NULL, notice_reason = NULL
          WHERE request_id = ?`
       ).run(requestId);
     });
@@ -533,9 +756,43 @@ export class ActorStore {
       );
       db.prepare(
         `UPDATE usage_log
-         SET state = 'ACCEPTED', stage = 'ACCEPTED', error_code = NULL
+         SET state = 'ACCEPTED', stage = 'ACCEPTED', error_code = NULL, notice_reason = NULL
          WHERE request_id = ?`
       ).run(requestId);
+    });
+  }
+
+  recordOverLimit(
+    key: ProviderKey,
+    row: NewRequestDecision,
+    detail: unknown
+  ): void {
+    const db = this.providerDb(key);
+    transaction(db, () => {
+      db.prepare(
+        `INSERT INTO request_decision
+          (request_id, user, epoch, provider, limit_amount, units, unit_price, fee, outcome, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OVER_LIMIT', ?)`
+      ).run(
+        row.request_id,
+        row.user,
+        row.epoch,
+        row.provider,
+        row.limit_amount,
+        row.units,
+        row.unit_price,
+        row.fee,
+        unixSeconds()
+      );
+      db.prepare(
+        `INSERT INTO anomaly_log (request_id, provider, code, detail_json, created_at)
+         VALUES (?, ?, 'OVER_LIMIT', ?, ?)`
+      ).run(
+        row.request_id,
+        providerAddress(this.manifest, key),
+        JSON.stringify(detail ?? null),
+        unixSeconds()
+      );
     });
   }
 
@@ -555,7 +812,7 @@ export class ActorStore {
         providerAddress(this.manifest, key),
         code,
         JSON.stringify(detail ?? null),
-        new Date().toISOString()
+        unixSeconds()
       );
   }
 }

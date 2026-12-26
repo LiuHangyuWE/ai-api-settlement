@@ -93,10 +93,12 @@ flowchart TB
 路径为 `dataDir/client.sqlite`、`dataDir/A.sqlite`、`dataDir/B.sqlite`，与 `docs/storage.md` 的 D 部分一致。
 
 - 三个库各有一行 `deployment`：`run_id, chain_id, vault, schema_version`，另校验固定的 `user`、`provider_a`、`provider_b`；A/B 库另校验各自的 `provider`。
-- `schema_version` 为整数 `1`。首次打开空库时建立 v1；已有库必须通过身份核对，否则报 `INTEGRITY`，不删除、不清空、不降级。
+- `schema_version` 为整数 `1`。首次打开空库时建立 v1；已有库必须通过身份核对，否则报 `INTEGRITY`，不删除、不清空、不降级。商家库另有内部 `store_meta.storage_revision`；旧 v1 库在核对身份后一次迁移到当前结构（显式非空 `request_id`、`notice_reason`、`request_decision`、`result_json.limit` 和十进制秒时间戳），迁移失败整体回滚。
 - 不把 `epoch`、`session` 作为跨轮固定身份：清退重开可以复用同一个 `dataDir`，换新轮次/新会话密钥；旧 epoch 的记录保留，但任何公开方法只看当前 `epoch`。
 - `client.sqlite` 的 `signing_state` 主键为 `(user, epoch, provider)`；`pending_id/pending_ticket_json` 同时为空或同时有值。
-- 每个商家的 `usage_log` 以 `request_id` 为主键；`state` 只取 `UNSIGNED / VERIFYING / ACCEPTED`。内部另有 `stage / mode / error_code`。
+- 每个商家的 `usage_log` 以非空 `request_id` 为主键；`state` 只取 `UNSIGNED / VERIFYING / ACCEPTED`。内部另有 `stage / mode / error_code / notice_reason`。`notice_reason` 只在待发拒签通知时为 `DECLINED / TIMEOUT`。
+- 商家库的 `request_decision` 保存未进入 `usage_log` 的最终本地拒绝（当前为 `OVER_LIMIT`）及其完整请求参数；同号仍幂等，修改参数只能换号。它不进入 `history`。
+- `anomaly_log.created_at` 和新增审计写入统一用无前导零的十进制 Unix 秒字符串。
 - 每个商家的 `ticket_slot` 以 `(user, epoch, provider)` 为主键；accepted 三元组、pending 三元组分别全空或全部有值。两张票都必须能对应到 `usage_log`。
 - 内部 `anomaly_log` 只用于异常留档，不进入 `history` 的对外流水；`history` 每条只返回用量和状态，不复制整份签名。
 - SQLite 使用 `node:sqlite` 自带驱动，独立连接，WAL，短 `BEGIN IMMEDIATE` 事务。事务内不 `await`，不假装跨库原子。
@@ -105,8 +107,8 @@ flowchart TB
 
 | 内部 `stage` | 对外 `state` | 含义 | 自动后续 |
 |---|---|---|---|
-| `DELIVERED` | `VERIFYING` | 预留成功、首次 usage 已提交，尚无票 | 仅 `recover` 可续签 |
-| `REFUSING` | `UNSIGNED` | 用户拒签，`refuse` 尚未确认 | `recover` 幂等补发拒签通知 |
+| `DELIVERED` | `VERIFYING` | 非拒签请求预留成功、首次 usage 已提交，尚无票 | 仅 `recover` 在活跃期续签；旧的 `DECLINE` 残留先补拒签通知 |
+| `REFUSING` | `UNSIGNED` | 拒签或签票超时结果未决，`notice_reason` 持久化原因，`refuse` 尚未确认 | `recover` 幂等补发对应原因的通知，确认前不签票 |
 | `UNSIGNED` | `UNSIGNED` | 已确认拒签，无票 | `recover` 在链上活跃期补签 |
 | `TICKETED` | `VERIFYING` | 已签并暂存，尚未收妥；含丢回复、重试、确认未决 | `recover` 查询并按需原样重发 |
 | `ACCEPTED` | `ACCEPTED` | 摘要一致的登记已收妥，本地票已替换 | 终态，可继续下一单/签清单 |
@@ -117,9 +119,9 @@ flowchart TB
 
 ### 不变量
 
-1. `last_nonce / cumulative_amount` 是已签出进度：签出的票通过本地 EIP-712 验签并暂存后推进；存在 pending 时禁止为该 `(user, epoch, provider)` 再签新票。`latest` 只读 `ticket_slot.accepted_*`。
+1. `last_nonce / cumulative_amount` 是已签出进度：签出的票通过本地 EIP-712 验签并暂存后推进；存在 pending 时禁止为该 `(user, epoch, provider)` 再签新票。`latest` 只读 `ticket_slot.accepted_*`。首次交付、补签和重发确认前必须核实当前账户与轮次；已登记摘要核对例外。
 2. 每个 `requestId` 只交付一次，同一商家库只有一条 `usage_log`，同时不会出现在另一家库。重复同号同参数只返回已有 `Usage`；改参数或换商家是 `CONFLICT`。
-3. 只有本地重新计算 `voucherDigest`、确认回执摘要、票面签名、用户/商家/轮次、nonce 与累计增量全部一致，才把暂存票换入 `accepted`。旧票在新票确认前一直保留。
+3. 只有本地重新计算 `voucherDigest`、确认回执摘要、票面签名、用户/商家/轮次、nonce 与累计增量、用量/单价重算费用和首次交付记录全部一致，才把暂存票换入 `accepted`。旧票在新票确认前一直保留。`DROP_REPLY` 的成功响应正文不参与判定，只由恢复查询核对。
 4. `history` 只列当前轮的逐笔流水，顺序为首次交付顺序，不把历史票数组当流水。
 5. `signClose` 要求当前轮两家所有 usage 都是 `ACCEPTED`、无 pending 票或 pending 签认、清单总额严格等于各自最后已收票累计额（无消费为 0）；否则不签任何一家。该检查纯本地，不访问网关。
 
@@ -127,26 +129,30 @@ flowchart TB
 
 ### 4.1 `invoke`
 
-1. 校验输入、费用（`units × unitPrice`）与上限。超上限在预留前拒绝，写 `anomaly_log` 的 `OVER_LIMIT`，不占额、不交付、不签票。
-2. 以 `requestId` 和商家对加锁。先查本地幂等记录与未决状态：已有同号同参数返回旧 `Usage`；改参数/换商家 `CONFLICT`；同商家有未决流水或 pending 则 `PAIR_PENDING`；不同商家之间不自行复制 C 的暂停策略。
-3. `gateway.reserve`。仅 `RESERVED` 才交付；预留失败不写交付流水。结果不明时先 `lookup`，确认未预留再作有界重试；仍不明则抛错且不交付。
-4. `reserve` 成功后写确定性交付结果（`requestId/provider/units/unitPrice/fee`）与 `usage_log`，这一步提交才算首次交付。后续所有恢复都复用该结果，不重新交付。
-5. `DECLINE`：写 `REFUSING/UNSIGNED`，调用 `refuse({reason:"DECLINED"})`；只在收到 `AWAITING_SIGNATURE` 后返回 `UNSIGNED`。通知不明时留给 `recover` 补发。
-6. `SIGN` / `DROP_REPLY`：从当前已签进度计算 `nonce+1`、`cumulative+fee`，由 session 签 `Voucher`，验证签名与摘要；先把票写入商家 `pending_*`，再写客户端 pending 并推进进度，最后才调用 `confirm`。
+1. 校验输入、费用（`units × unitPrice`）与上限。超上限在预留前拒绝，在同一商家事务写 `request_decision` 和 `anomaly_log`，不占额、不交付、不签票；同号同参数只重放 `OVER_LIMIT`，改参数是 `CONFLICT`。
+2. 以 `requestId` 和商家对加锁。先查本地流水与请求决定：已有同号同参数返回旧结果；改参数/换商家 `CONFLICT`；同商家有未决流水或 pending 则 `PAIR_PENDING`；不同商家之间不自行复制 C 的暂停策略。
+3. `gateway.reserve`。仅 `RESERVED` 才交付；预留失败不写交付流水。结果不明时 `lookup` 只作提示，必须继续用完整请求参数有界重试 `reserve`；`lookup` 的 `RESERVED/CONFIRMED` 本身不能证明参数匹配。仍不明或冲突则不交付、不签票。
+4. 预留核对成功后再读取 `gateway.account`，严格核对 runId、用户、轮次、会话、阶段与接单门；冻结、关闭、轮次不符或无法核实时不写交付。门的检查在首次交付和任何新签票或重发确认之前；已登记票的 `lookup + digest` 本地收票不受此门限制。
+5. 通过后才写确定性的首次交付记录（`requestId/provider/units/unitPrice/fee/limit`）与 `usage_log`。后续恢复复用并重新计算核对这份记录，不重新交付。
+6. `DECLINE`：首条 `INSERT` 直接写 `UNSIGNED / REFUSING / notice_reason=DECLINED`，不经过 `DELIVERED`。随后调用 `refuse({reason:"DECLINED"})`；只在收到 `AWAITING_SIGNATURE` 后返回 `UNSIGNED`。通知不明时保留原因，由 `recover` 补发。
+7. `SIGN` / `DROP_REPLY`：从当前已签进度计算 `nonce+1`、`cumulative+fee`，先持久化“签票结果未决、待通知 TIMEOUT”的意图，再由 session 签 `Voucher`；成功则验证签名与摘要，先把票写入商家 `pending_*`，再写客户端 pending 并推进进度，最后才调用 `confirm`。
    - 正常 `SIGN` 且摘要一致：商家暂存票原子换入 accepted、usage 置 `ACCEPTED`，清掉客户端 pending，返回 `ACCEPTED`。
-   - `DROP_REPLY` 收到成功也故意不应用它，保留旧票/新暂存，返回 `VERIFYING`。
-   - 超时、断网、`RETRY`、`CHAIN_UNAVAILABLE`：保留状态，返回 `VERIFYING`，由 `recover` 核对。
+   - `DROP_REPLY` 等待真实 `confirm` 调用；若调用成功，确认前不解析或使用任何成功响应字段（包括 digest），保留旧票/新暂存，返回 `VERIFYING`。恢复只通过查询核对本地摘要。
+   - 签名超时（`TimeoutError`/等价超时）：保留 `TIMEOUT` 分类，写入待通知原因并 `refuse({reason:"TIMEOUT"})`；通知确认后本次返回 `UNSIGNED`，不在本次调用里二次签票，之后只由 `recover` 在活跃期补签一次。
+   - 确认超时、断网、`RETRY`、`CHAIN_UNAVAILABLE`：保留状态，返回 `VERIFYING`，由 `recover` 核对。
    - 确定性票面错误、摘要不符：记异常，不替换旧票，抛错；冻结/关账竞态不擅自改票。
 
 ### 4.2 `recover`
 
 `recover` 不 `reserve`、不重新交付、不新增流水；只查当前轮已有请求。
 
-1. `ACCEPTED`：仅做本地核对后返回，不访问网关。
-2. 有 pending 票或已 `TICKETED`：先 `lookup`。`CONFIRMED` 且摘要一致立即收票（即使链上已冻结，已登记的票仍可本地收妥）；摘要不一致记 `ANOMALY` 并抛 `INTEGRITY`；`EXPIRED` 记终态并抛 `EXPIRED`。
-3. `RESERVED`/`AWAITING_SIGNATURE`：需要新签或重发前读 `gateway.account`，要求 `phase === "ACTIVE"` 且不是 `UNAVAILABLE/FROZEN/CLOSED`；`PAUSED`/`CLOSING` 不阻止在途补签。活跃时原样重发同一 `fee + ticket`；未登记且还没有票时按当前进度签下一张；不活跃则不签不登记，保留原状态返回。
-4. 查询/账户持续不可核实：保留旧票和 pending，返回当前 `Usage`（`VERIFYING`/`UNSIGNED`），不猜成功。
-5. 重复 `recover` 幂等；已 `UNSIGNED` 且活跃的请求补签后同一条 usage 原地变 `ACCEPTED`，票号/费用只增加一次。
+1. `ACCEPTED`：仅做本地核对后返回，不访问网关；`ANOMALY`/`EXPIRED` 保持终态。
+2. 候选请求进入签票、重发确认或收票前，重新从正整数 `units × unitPrice` 算费，并核对原始 `fee`、首次交付上限和 `result_json` 的全部字段。不一致就把该请求标为 `ANOMALY`、抛 `INTEGRITY`，不签票、不登记，已收票保持不动。
+3. 有 pending 票或已 `TICKETED`：先 `lookup`。`CONFIRMED` 且摘要一致立即收票（即使链上已冻结，已登记的票仍可本地收妥）；摘要不一致记 `ANOMALY` 并抛 `INTEGRITY`；`EXPIRED` 记终态并抛 `EXPIRED`。
+4. 需发拒签通知：按持久化的 `notice_reason` 先核对/补发 `refuse`；`lookup` 已为 `AWAITING_SIGNATURE` 只确认本地状态，否则必须等到 `refuse` 确认。旧的 `mode=DECLINE` 且残留为 `DELIVERED` 时先规范成 `REFUSING/DECLINED`，禁止直接签票。通知不明时保留原因并返回，不签票或确认。
+5. `RESERVED`/`AWAITING_SIGNATURE`：需要新签或重发前读 `gateway.account`，要求完整身份与当前实例一致、`phase === "ACTIVE"` 且不是 `UNAVAILABLE/FROZEN/CLOSED`；`PAUSED`/`CLOSING` 不阻止在途补签。活跃时原样重发同一 `fee + ticket`；未登记且还没有票、且拒签通知已确认（若有）时，按当前进度签下一张；不活跃则不签不登记，保留原状态返回。
+6. 查询/账户持续不可核实：保留旧票和 pending，返回当前 `Usage`（`VERIFYING`/`UNSIGNED`），不猜成功。
+7. 重复 `recover` 幂等；已 `UNSIGNED` 且活跃的请求补签后同一条 usage 原地变 `ACCEPTED`，票号/费用只增加一次。通知与补签可在同一次恢复中依次完成，但 `refuse` 必须先于签名/登记生效。
 
 ### 4.3 `signClose`
 
@@ -172,6 +178,10 @@ ACTORS_TEST_TMP=<本机临时目录> npm test -- D
 - 起步 SIGN：`limit=6000, units=45, unitPrice=100`，确认前 `latest=null`，收票后 fee `4500`、nonce `1`、累计 `4500`；
 - 同商家连续累计、A/B 两个票夹互不覆盖、同号幂等/冲突、费用上限与异常留档、预留失败不交付；
 - `DECLINE` → `UNSIGNED` → 活跃期补签；冻结时不签；`DROP_REPLY` 后旧票 4500 保留、恢复后 5000、同账户对下一单被拦；
+- 冻结后旧 `RESERVED` 不产生首次交付/签票；不确定预留只信完整 `reserve` 的参数核对；`OVER_LIMIT` 同号同参数幂等、改上限冲突；
+- 签名超时持久化 `TIMEOUT` 待通知原因并暂停新单，通知中断可跨重开恢复，补签和登记各一次；新 `DECLINE` 首插即 `REFUSING`，旧残留也先补拒签通知；
+- 恢复前重算费用并核对首次交付上限/记录，篡改流水时保留旧票并报 `INTEGRITY`；`DROP_REPLY` 忽略坏的成功响应摘要，正常 `SIGN` 和恢复查询仍拒收错摘要；
+- `usage_log.request_id` 非空；旧 v1 库迁移保留数据并把审计时间转换为十进制秒；
 - 确认超时后 `recover` 原样重发同一张票、确认已落账但回复丢失后查摘要收票、无法核实保留旧票、摘要不符不替换、冻结竞态不重发未登记票；
 - 两份清账签名、未消费方签 0、丢失回复时清单仍须先恢复、金额/顺序/轮次错误拒绝、错误签名者不返回单签；
 - EIP-712 域与会话绑定、篡改暂存票重开报完整性错误、错误 session signer 不确认；

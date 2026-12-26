@@ -63,7 +63,7 @@ test("D SIGN：先预留再交付，确认前 latest 为空，确认后收票 45
     assert.equal(fx.gateway.calls.reserve, 1);
     assert.equal(fx.gateway.calls.confirm, 1);
     assert.equal(fx.gateway.calls.lookup, 0);
-    assert.equal(fx.gateway.calls.account, 0);
+    assert.equal(fx.gateway.calls.account, 1);
     assert.equal(fx.gateway.calls.refuse, 0);
     assert.equal(fx.gateway.calls.prepareClose, 0);
 
