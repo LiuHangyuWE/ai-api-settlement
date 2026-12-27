@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 200" fill="none">
+  <defs>
+    <linearGradient id="glass" x2=".75" y2="1">
+      <stop stop-color="#c7f9ff" stop-opacity=".97"/><stop offset=".4" stop-color="#9bcdff" stop-opacity=".83"/><stop offset="1" stop-color="#d2f1ff" stop-opacity=".4"/>
+    </linearGradient>
+    <linearGradient id="lower" x2=".8" y2="1">
+      <stop stop-color="#c7f6ff"/><stop offset=".4" stop-color="#548aff" stop-opacity=".65"/><stop offset=".86" stop-color="#7ddcff"/><stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#e8fdff"/><stop offset=".06" stop-color="#8eb9ff"/><stop offset=".3" stop-color="#5689ff"/><stop offset=".47" stop-color="#abdfff"/><stop offset=".51" stop-color="#e3faff"/><stop offset=".57" stop-color="#6098ff"/><stop offset=".89" stop-color="#2f61ed"/><stop offset="1" stop-color="#acfaff"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".3" y2="1">
+      <stop stop-color="#fff"/><stop offset=".48" stop-color="#adceff"/><stop offset="1" stop-color="#e5ffff"/>
+    </linearGradient>
+    <radialGradient id="shine">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#9bffff" stop-opacity="0"/>
+    </radialGradient>
+    <path id="face" d="M-70-6-9-37Q0-41 9-37L70-6Q81 0 70 6L9 37Q0 41-9 37L-70 6Q-81 0-70-6Z"/>
+    <path id="side" fill="url(#edge)" stroke="url(#rim)" stroke-width="1.2" d="M-75.5 0V12Q-75 15-70 18L-9 49Q0 53 9 49L70 18Q75 15 75.5 12V0Z"/>
+    <g id="layer">
+      <use href="#side" opacity=".9"/><use href="#face" fill="url(#lower)" stroke="url(#rim)" stroke-width="1.4"/>
+      <use href="#face" transform="scale(.85)" stroke="#c6f9ff" opacity=".65"/>
+    </g>
+    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".75" fill="#fff" opacity=".35"/></pattern>
+  </defs>
+  <path fill="url(#dots)" d="M90 0H220V200H5Z"/>
+  <g stroke="#c4eaff" stroke-width="1" opacity=".42">
+    <path d="m-46 89 156 80q7 4 15 0l156-80M-11 148l119-61q7-4 15 0l123 63M-34 46l137 70q11 6 22 0l140-72" stroke-dasharray="3 4"/>
+    <path d="m-26 185 131-67q10-5 20 0l126 64M32 200l78-40q6-3 12 0l84 43M-3 7l108 55q8 4 16 0l113-58"/>
+  </g>
+  <g fill="#eafbff"><circle cx="29" cy="146" r="2.3"/><circle cx="203" cy="58" r="2.3"/><circle cx="42" cy="68" r="1.5"/><circle cx="161" cy="179" r="1.5"/></g>
+  <g transform="translate(112 65)">
+    <use href="#face" transform="translate(0 86) scale(1.05)" fill="#122ad2" opacity=".25"/>
+    <use href="#layer" y="63" opacity=".83"/>
+    <use href="#layer" y="32"/>
+    <use href="#side"/>
+    <use href="#face" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.6"/>
+    <use href="#face" transform="scale(.89)" stroke="#f5ffff" opacity=".6"/>
+    <g fill="#fff" opacity=".97">
+      <path d="M-29-4 0-19 29-4 0 11Z"/>
+      <path d="M-29 1 0 16 29 1V8L0 23-29 8Z" opacity=".78"/>
+    </g>
+    <ellipse rx="19" ry="4" fill="url(#shine)" transform="translate(-46 -18) rotate(-27)"/>
+    <ellipse rx="26" ry="4" fill="url(#shine)" transform="translate(21 30) rotate(-27)"/>
+    <ellipse rx="29" ry="6" fill="url(#shine)" transform="translate(-22 62) rotate(27)"/>
+    <ellipse rx="20" ry="4" fill="url(#shine)" transform="translate(45 79) rotate(-27)"/>
+  </g>
+</svg>

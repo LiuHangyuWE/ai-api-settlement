@@ -1,0 +1,28 @@
+{
+  "name": "api-vault-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24 <25" },
+  "scripts": {
+    "dev": "vite",
+    "fixture": "node test/gatewayFixture.mts",
+    "preview": "vite preview",
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test test/*.test.mts",
+    "check": "npm test && npm run build"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "lucide-react": "0.562.0",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "5.9.3",
+    "vite": "^7.3.1"
+  }
+}
