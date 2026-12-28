@@ -120,7 +120,7 @@ flowchart TB
 ### 不变量
 
 1. `last_nonce / cumulative_amount` 是已签出进度：签出的票通过本地 EIP-712 验签并暂存后推进；存在 pending 时禁止为该 `(user, epoch, provider)` 再签新票。`latest` 只读 `ticket_slot.accepted_*`。首次交付、补签和重发确认前必须核实当前账户与轮次；已登记摘要核对例外。
-2. 每个 `requestId` 只交付一次，同一商家库只有一条 `usage_log`，同时不会出现在另一家库。重复同号同参数只返回已有 `Usage`；改参数或换商家是 `CONFLICT`。
+2. 每个 `requestId` 只交付一次，同一商家库只有一条 `usage_log`，同时不会出现在另一家库。重复同号同参数按持久状态重放：普通状态返回已有 `Usage`，`REFUSING` 持续报 `UNVERIFIABLE`，`ANOMALY`/`EXPIRED` 保持对应终态错误且不访问网关、不签票、不登记；改参数或换商家是 `CONFLICT`。
 3. 只有本地重新计算 `voucherDigest`、确认回执摘要、票面签名、用户/商家/轮次、nonce 与累计增量、用量/单价重算费用和首次交付记录全部一致，才把暂存票换入 `accepted`。旧票在新票确认前一直保留。`DROP_REPLY` 的成功响应正文不参与判定，只由恢复查询核对。
 4. `history` 只列当前轮的逐笔流水，顺序为首次交付顺序，不把历史票数组当流水。
 5. `signClose` 要求当前轮两家所有 usage 都是 `ACCEPTED`、无 pending 票或 pending 签认、清单总额严格等于各自最后已收票累计额（无消费为 0）；否则不签任何一家。该检查纯本地，不访问网关。
@@ -130,12 +130,12 @@ flowchart TB
 ### 4.1 `invoke`
 
 1. 校验输入、费用（`units × unitPrice`）与上限。超上限在预留前拒绝，在同一商家事务写 `request_decision` 和 `anomaly_log`，不占额、不交付、不签票；同号同参数只重放 `OVER_LIMIT`，改参数是 `CONFLICT`。
-2. 以 `requestId` 和商家对加锁。先查本地流水与请求决定：已有同号同参数返回旧结果；改参数/换商家 `CONFLICT`；同商家有未决流水或 pending 则 `PAIR_PENDING`；不同商家之间不自行复制 C 的暂停策略。
+2. 以 `requestId` 和商家对加锁。先查本地流水与请求决定：已有同号同参数时，`REFUSING` 抛 `UNVERIFIABLE`，`ANOMALY`/`EXPIRED` 抛对应终态错误，其余返回当前已有结果；这些重放不重复调用网关、签票或交付。改参数/换商家 `CONFLICT`；同商家有未决流水或 pending 则 `PAIR_PENDING`；不同商家之间不自行复制 C 的暂停策略。
 3. `gateway.reserve`。仅 `RESERVED` 才交付；预留失败不写交付流水。结果不明时 `lookup` 只作提示，必须继续用完整请求参数有界重试 `reserve`；`lookup` 的 `RESERVED/CONFIRMED` 本身不能证明参数匹配。仍不明或冲突则不交付、不签票。
 4. 预留核对成功后再读取 `gateway.account`，严格核对 runId、用户、轮次、会话、阶段与接单门；冻结、关闭、轮次不符或无法核实时不写交付。门的检查在首次交付和任何新签票或重发确认之前；已登记票的 `lookup + digest` 本地收票不受此门限制。
 5. 通过后才写确定性的首次交付记录（`requestId/provider/units/unitPrice/fee/limit`）与 `usage_log`。后续恢复复用并重新计算核对这份记录，不重新交付。
 6. `DECLINE`：首条 `INSERT` 直接写 `UNSIGNED / REFUSING / notice_reason=DECLINED`，不经过 `DELIVERED`。随后调用 `refuse({reason:"DECLINED"})`；只在收到 `AWAITING_SIGNATURE` 后返回 `UNSIGNED`。通知不明时保留原因，由 `recover` 补发。
-7. `SIGN` / `DROP_REPLY`：从当前已签进度计算 `nonce+1`、`cumulative+fee`，先持久化“签票结果未决、待通知 TIMEOUT”的意图，再由 session 签 `Voucher`；成功则验证签名与摘要，先把票写入商家 `pending_*`，再写客户端 pending 并推进进度，最后才调用 `confirm`。
+7. `SIGN` / `DROP_REPLY`：从当前已签进度计算 `nonce+1`、`cumulative+fee`，先持久化“签票结果未决、待通知 TIMEOUT”的意图，再由 session 签 `Voucher`；成功则验证签名与摘要，先把票写入商家 `pending_*`，再写客户端 pending 并推进进度，最后才调用 `confirm`。如果该请求此前已确认 `DECLINED`（`mode=DECLINE` 且 `stage=UNSIGNED`），补签前不把通知原因改成 `TIMEOUT`；补签再超时也保持原拒签原因，不再发原因变更通知。
    - 正常 `SIGN` 且摘要一致：商家暂存票原子换入 accepted、usage 置 `ACCEPTED`，清掉客户端 pending，返回 `ACCEPTED`。
    - `DROP_REPLY` 等待真实 `confirm` 调用；若调用成功，确认前不解析或使用任何成功响应字段（包括 digest），保留旧票/新暂存，返回 `VERIFYING`。恢复只通过查询核对本地摘要。
    - 签名超时（`TimeoutError`/等价超时）：保留 `TIMEOUT` 分类，写入待通知原因并 `refuse({reason:"TIMEOUT"})`；通知确认后本次返回 `UNSIGNED`，不在本次调用里二次签票，之后只由 `recover` 在活跃期补签一次。
@@ -186,11 +186,12 @@ ACTORS_TEST_TMP=<本机临时目录> npm test -- D
 - 两份清账签名、未消费方签 0、丢失回复时清单仍须先恢复、金额/顺序/轮次错误拒绝、错误签名者不返回单签；
 - EIP-712 域与会话绑定、篡改暂存票重开报完整性错误、错误 session signer 不确认；
 - 离线重开 `latest`、部署身份错配不清库、换 session 进入 epoch 2 后旧票不占新票号、两类崩溃残留修复、usage 已落库但尚无票时能恢复续签；
-- 1,000 次 `units=1, unitPrice=5`：1,000 条流水、票号 1000、累计 5000、一张已收票、零暂存票（2026-12-25 本机约 10.6–11.7 秒顺序执行，仅作记录，不是并发/性能承诺）。
+- 1,000 次 `units=1, unitPrice=5`：1,000 条流水、票号 1000、累计 5000、一张已收票、零暂存票（2026-12-28 本机约 10.6 秒顺序执行，仅作记录，不是并发/性能承诺）；
+- 同号重复 `invoke` 在拒签通知未确认、签名 `TIMEOUT` 未确认、`ANOMALY` 与 `EXPIRED` 终态均保持对应错误；已确认 `DECLINED` 后补签超时不改发 `TIMEOUT`，后续恢复只补签和确认一次。
 
 ## 6. 仍待真实联调
 
-当前 `actors/` 与仓库其余模块的开发起点并行存在。C 的真实 HTTP 网关、E 的实验台和 A 的金库实现可用后，需要补齐：
+当前分支已合入 A、B、C 的实现代码，但本记录仍只执行 D 的 fixture 自测和仓库自动测试。需要继续补齐：
 
 - 与 C、E 跑 **S2、X1、X3、X7**；验证真实 HTTP 错误码、网关关账/拒签暂停、丢回复后的端到端状态；
 - 接入 A 的金库后验证实际 `settle` 差额支付、旧票与篡改票不能兑付；此前的替身测试不能代替真实链上证据。

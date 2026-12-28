@@ -379,6 +379,18 @@ export class Orchestrator {
       if (found.key !== key || !this.sameCall(found.row, parsed)) {
         throw new ActorError("CONFLICT", "requestId was already used with different parameters");
       }
+      if (found.row.stage === "REFUSING") {
+        throw new ActorError(
+          "UNVERIFIABLE",
+          "refusal notice for this request is still pending; recover can retry it"
+        );
+      }
+      if (found.row.stage === "ANOMALY") {
+        throw new ActorError("ANOMALY", `request ${found.row.request_id} is waiting for manual review`);
+      }
+      if (found.row.stage === "EXPIRED") {
+        throw new ActorError("EXPIRED", `request ${found.row.request_id} has expired`);
+      }
       return usageOf(found.row);
     }
     if (decisions.length === 1) {
@@ -487,12 +499,15 @@ export class Orchestrator {
       pending = await this.issueAndStorePending(key, usage);
     } catch (error) {
       if (isSignerTimeoutError(error)) {
-        const outcome = await this.sendRefusal(key, request.requestId, "TIMEOUT");
-        if (outcome === "uncertain") {
-          throw new ActorError(
-            "UNVERIFIABLE",
-            "signer timed out and the timeout refusal was not acknowledged; recover can retry it"
-          );
+        const pendingNotice = this.requireUsage(key, request.requestId);
+        if (pendingNotice.stage === "REFUSING" && pendingNotice.notice_reason === "TIMEOUT") {
+          const outcome = await this.sendRefusal(key, request.requestId, "TIMEOUT");
+          if (outcome === "uncertain") {
+            throw new ActorError(
+              "UNVERIFIABLE",
+              "signer timed out and the timeout refusal was not acknowledged; recover can retry it"
+            );
+          }
         }
         return usageOf(this.requireUsage(key, request.requestId));
       }
@@ -583,29 +598,39 @@ export class Orchestrator {
       nonce: nonce.toString(),
       cumulativeAmount: cumulative.toString()
     };
+    const hasAcknowledgedDecline =
+      currentUsage.mode === "DECLINE" && currentUsage.stage === "UNSIGNED";
     // Once we await the signer, a crash leaves the signature outcome unknown.
     // Record a TIMEOUT notice before that await so recovery reports it instead
-    // of silently issuing another ticket.
-    this.store.setUsageStage(key, usage.request_id, "VERIFYING", "REFUSING", null, "TIMEOUT");
+    // of silently issuing another ticket. A DECLINE that already reached
+    // AWAITING_SIGNATURE must keep its acknowledged reason: gateways reject a
+    // later attempt to change DECLINED to TIMEOUT.
+    if (!hasAcknowledgedDecline) {
+      this.store.setUsageStage(key, usage.request_id, "VERIFYING", "REFUSING", null, "TIMEOUT");
+    }
     let signed: { ticket: SignedVoucher; digest: string };
     try {
       signed = await issueVoucher(this.manifest, this.session, voucher);
     } catch (error) {
       if (isSignerTimeoutError(error)) {
-        this.store.setUsageStage(key, usage.request_id, "UNSIGNED", "REFUSING", null, "TIMEOUT");
+        if (!hasAcknowledgedDecline) {
+          this.store.setUsageStage(key, usage.request_id, "UNSIGNED", "REFUSING", null, "TIMEOUT");
+        }
         throw error;
       }
       // A deterministic signer/verification failure did not produce a usable
       // ticket. Put the row back into its previous signable state so correcting
       // the injected signer still allows one normal recovery attempt.
-      this.store.setUsageStage(
-        key,
-        usage.request_id,
-        currentUsage.state,
-        currentUsage.stage,
-        currentUsage.error_code,
-        currentUsage.notice_reason
-      );
+      if (!hasAcknowledgedDecline) {
+        this.store.setUsageStage(
+          key,
+          usage.request_id,
+          currentUsage.state,
+          currentUsage.stage,
+          currentUsage.error_code,
+          currentUsage.notice_reason
+        );
+      }
       if (error instanceof ActorError) throw error;
       throw new ActorError(
         "INTEGRITY",
@@ -844,7 +869,10 @@ export class Orchestrator {
       pending = await this.issueAndStorePending(key, current);
     } catch (error) {
       if (isSignerTimeoutError(error)) {
-        await this.sendRefusal(key, current.request_id, "TIMEOUT");
+        const pendingNotice = this.requireUsage(key, current.request_id);
+        if (pendingNotice.stage === "REFUSING" && pendingNotice.notice_reason === "TIMEOUT") {
+          await this.sendRefusal(key, current.request_id, "TIMEOUT");
+        }
         return usageOf(this.requireUsage(key, current.request_id));
       }
       throw error;

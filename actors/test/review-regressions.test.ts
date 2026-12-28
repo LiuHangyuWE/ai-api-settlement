@@ -1185,3 +1185,258 @@ test("D 存储迁移：旧 v1 库补 NOT NULL、通知原因、限额证据并�
     await fx.cleanup();
   }
 });
+
+test("D 复审7：DECLINE 拒签通知未确认时，同号重复 invoke 持续 UNVERIFIABLE", async () => {
+  const fx = await createFixture();
+  try {
+    const traced = traceGateway(
+      wrapGateway(fx.gateway, {
+        refuse: async () => {
+          throw networkError("refusal reply lost before commit");
+        }
+      })
+    );
+    const { session, stats } = instrumentSession(fx.session);
+    await reopenActors(fx, { gateway: traced.gateway, session });
+    const call = fx.call("A", "5", "100", { limit: "1000", mode: "DECLINE" });
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await assert.rejects(
+        fx.actors.invoke(call),
+        (error: unknown) => error instanceof ActorError && error.code === "UNVERIFIABLE"
+      );
+    }
+    assert.deepEqual(traced.trace.events, ["reserve", "account", "refuse:DECLINED"]);
+    assert.equal(traced.trace.attempts.reserve, 1);
+    assert.equal(traced.trace.attempts.account, 1);
+    assert.equal(traced.trace.attempts.refuse, 1);
+    assert.equal(traced.trace.attempts.confirm, 0);
+    assert.deepEqual(stats, { attempts: 0, successes: 0, failures: 0 });
+    assert.equal(fx.gateway.calls.refuse, 0);
+    assert.equal(fx.gateway.receipts.get(call.request.requestId)?.status, "RESERVED");
+    assert.equal(fx.gateway.gate, "OPEN");
+    const row = usageRow(fx, call.request.requestId);
+    assert.equal(row.state, "UNSIGNED");
+    assert.equal(row.stage, "REFUSING");
+    assert.equal(row.notice_reason, "DECLINED");
+    assert.equal((await fx.actors.history(fx.provider("A"))).length, 1);
+    assert.equal(await fx.actors.latest(fx.provider("A")), null);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test("D 复审7：TIMEOUT 通知未确认时，同号重复 invoke 不重签也不伪报成功", async () => {
+  const fx = await createFixture();
+  try {
+    const traced = traceGateway(
+      wrapGateway(fx.gateway, {
+        refuse: async () => {
+          throw networkError("timeout refusal reply lost before commit");
+        }
+      })
+    );
+    const { session, stats } = instrumentSession(fx.session, {
+      onAttempt: () => {
+        traced.trace.events.push("sign:attempt");
+        traced.trace.events.push("sign:timeout");
+        throw timeoutError();
+      }
+    });
+    await reopenActors(fx, { gateway: traced.gateway, session });
+    const call = fx.call("A", "45", "100", { limit: "6000" });
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await assert.rejects(
+        fx.actors.invoke(call),
+        (error: unknown) => error instanceof ActorError && error.code === "UNVERIFIABLE"
+      );
+    }
+    assert.deepEqual(traced.trace.events, [
+      "reserve",
+      "account",
+      "sign:attempt",
+      "sign:timeout",
+      "refuse:TIMEOUT"
+    ]);
+    assert.equal(traced.trace.attempts.reserve, 1);
+    assert.equal(traced.trace.attempts.account, 1);
+    assert.equal(traced.trace.attempts.refuse, 1);
+    assert.equal(traced.trace.attempts.confirm, 0);
+    assert.deepEqual(stats, { attempts: 1, successes: 0, failures: 1 });
+    assert.equal(fx.gateway.calls.refuse, 0);
+    assert.equal(fx.gateway.receipts.get(call.request.requestId)?.status, "RESERVED");
+    assert.equal(fx.gateway.gate, "OPEN");
+    const row = usageRow(fx, call.request.requestId);
+    assert.equal(row.state, "UNSIGNED");
+    assert.equal(row.stage, "REFUSING");
+    assert.equal(row.notice_reason, "TIMEOUT");
+    assert.equal((await fx.actors.history(fx.provider("A"))).length, 1);
+    assert.equal(await fx.actors.latest(fx.provider("A")), null);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test("D 复审7：ANOMALY 终态的同号重复 invoke 仍报 ANOMALY，不重试网关", async () => {
+  const fx = await createFixture();
+  try {
+    let corruptConfirmation = true;
+    const corrupt = wrapGateway(fx.gateway, {
+      confirm: async (id, input) => {
+        const receipt = await fx.gateway.confirm(id, input);
+        if (corruptConfirmation && receipt.status === "CONFIRMED") {
+          return { ...receipt, digest: `0x${"ab".repeat(32)}` };
+        }
+        return receipt;
+      }
+    });
+    const traced = traceGateway(corrupt);
+    const { session, stats } = instrumentSession(fx.session);
+    await reopenActors(fx, { gateway: traced.gateway, session });
+    const call = fx.call("A", "45", "100", { limit: "6000" });
+    await assert.rejects(
+      fx.actors.invoke(call),
+      (error: unknown) => error instanceof ActorError && error.code === "INTEGRITY"
+    );
+    assert.deepEqual(traced.trace.events, ["reserve", "account", "confirm"]);
+    assert.deepEqual(stats, { attempts: 1, successes: 1, failures: 0 });
+
+    const events = [...traced.trace.events];
+    const history = await fx.actors.history(fx.provider("A"));
+    await assert.rejects(
+      fx.actors.invoke(call),
+      (error: unknown) => error instanceof ActorError && error.code === "ANOMALY"
+    );
+    assert.deepEqual(traced.trace.events, events);
+    assert.equal(traced.trace.attempts.confirm, 1);
+    assert.deepEqual(stats, { attempts: 1, successes: 1, failures: 0 });
+    assert.deepEqual(await fx.actors.history(fx.provider("A")), history);
+    assert.equal(usageRow(fx, call.request.requestId).stage, "ANOMALY");
+    assert.equal(await fx.actors.latest(fx.provider("A")), null);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test("D 复审7：EXPIRED 终态的同号重复 invoke 仍报 EXPIRED，不重发确认", async () => {
+  const fx = await createFixture();
+  try {
+    let failConfirmOnce = true;
+    const lostReply = wrapGateway(fx.gateway, {
+      confirm: async (id, input) => {
+        if (failConfirmOnce) {
+          failConfirmOnce = false;
+          throw networkError("confirm reply lost before commit");
+        }
+        return fx.gateway.confirm(id, input);
+      }
+    });
+    const traced = traceGateway(lostReply);
+    const { session, stats } = instrumentSession(fx.session);
+    await reopenActors(fx, { gateway: traced.gateway, session });
+    const call = fx.call("A", "45", "100", { limit: "6000" });
+    assert.equal((await fx.actors.invoke(call)).state, "VERIFYING");
+    assert.deepEqual(traced.trace.events, ["reserve", "account", "confirm"]);
+    assert.deepEqual(stats, { attempts: 1, successes: 1, failures: 0 });
+    assert.equal(traced.trace.attempts.confirm, 1);
+
+    fx.gateway.receipts.set(call.request.requestId, {
+      requestId: call.request.requestId,
+      status: "EXPIRED",
+      digest: null
+    });
+    await assert.rejects(
+      fx.actors.recover(call.request.requestId),
+      (error: unknown) => error instanceof ActorError && error.code === "EXPIRED"
+    );
+    const events = [...traced.trace.events];
+    const history = await fx.actors.history(fx.provider("A"));
+    assert.equal(usageRow(fx, call.request.requestId).stage, "EXPIRED");
+
+    await assert.rejects(
+      fx.actors.invoke(call),
+      (error: unknown) => error instanceof ActorError && error.code === "EXPIRED"
+    );
+    assert.deepEqual(traced.trace.events, events);
+    assert.equal(traced.trace.attempts.confirm, 1);
+    assert.deepEqual(stats, { attempts: 1, successes: 1, failures: 0 });
+    assert.deepEqual(await fx.actors.history(fx.provider("A")), history);
+    assert.equal(await fx.actors.latest(fx.provider("A")), null);
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test("D 复审8：已确认 DECLINED 的补签超时不改发 TIMEOUT 原因", async () => {
+  const fx = await createFixture();
+  try {
+    let refuseRequests = 0;
+    const strictRefusal = wrapGateway(fx.gateway, {
+      refuse: async (id, input) => {
+        refuseRequests += 1;
+        if (input.reason !== "DECLINED") {
+          throw new GatewayError("CONFLICT", "refusal reason changed");
+        }
+        return fx.gateway.refuse(id, input);
+      }
+    });
+    const traced = traceGateway(strictRefusal);
+    const { session, stats } = instrumentSession(fx.session, {
+      onAttempt: (attempt) => {
+        traced.trace.events.push("sign:attempt");
+        if (attempt === 1) {
+          traced.trace.events.push("sign:timeout");
+          throw timeoutError();
+        }
+      },
+      onSuccess: () => {
+        traced.trace.events.push("sign:success");
+      }
+    });
+    await reopenActors(fx, { gateway: traced.gateway, session });
+    const call = fx.call("A", "45", "100", { limit: "6000", mode: "DECLINE" });
+    assert.equal((await fx.actors.invoke(call)).state, "UNSIGNED");
+    assert.equal(refuseRequests, 1);
+    assert.equal(fx.gateway.receipts.get(call.request.requestId)?.status, "AWAITING_SIGNATURE");
+    assert.equal(fx.gateway.gate, "PAUSED");
+
+    traced.trace.events.length = 0;
+    assert.equal((await fx.actors.recover(call.request.requestId)).state, "UNSIGNED");
+    assert.deepEqual(traced.trace.events, [
+      "lookup",
+      "account",
+      "sign:attempt",
+      "sign:timeout"
+    ]);
+    assert.equal(refuseRequests, 1);
+    assert.equal(traced.trace.attempts.refuse, 1);
+    assert.equal(traced.trace.attempts.confirm, 0);
+    assert.deepEqual(stats, { attempts: 1, successes: 0, failures: 1 });
+    assert.deepEqual(traced.trace.refuseInputs, [
+      { requestId: call.request.requestId, reason: "DECLINED" }
+    ]);
+    assert.equal(fx.gateway.receipts.get(call.request.requestId)?.status, "AWAITING_SIGNATURE");
+    const afterTimeout = usageRow(fx, call.request.requestId);
+    assert.equal(afterTimeout.stage, "UNSIGNED");
+    assert.equal(afterTimeout.notice_reason, null);
+
+    traced.trace.events.length = 0;
+    assert.equal((await fx.actors.recover(call.request.requestId)).state, "ACCEPTED");
+    assert.deepEqual(traced.trace.events, [
+      "lookup",
+      "account",
+      "sign:attempt",
+      "sign:success",
+      "confirm"
+    ]);
+    assert.equal(refuseRequests, 1);
+    assert.equal(traced.trace.attempts.refuse, 1);
+    assert.equal(traced.trace.attempts.confirm, 1);
+    assert.deepEqual(stats, { attempts: 2, successes: 1, failures: 1 });
+    assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.cumulativeAmount, "4500");
+    assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.nonce, "1");
+  } finally {
+    await fx.cleanup();
+  }
+});
