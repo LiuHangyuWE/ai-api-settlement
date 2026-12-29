@@ -157,7 +157,7 @@ export class FakeWorld {
         if (this.pending.size > 0) throw new Error("推进时间前还有待打包操作");
         this.mineBlock(Number(target));
       },
-      verifyClose: async () => ({ sigAValid: true, sigBValid: true, sameDigest: true }),
+      verifyClose: async (list, sigA, sigB) => this.verifyCloseSigs(list, sigA, sigB),
     };
     this.gatewayControl = {
       stop: () => {
@@ -180,6 +180,7 @@ export class FakeWorld {
       gatewayControl: this.gatewayControl,
       evidence,
       steps: [],
+      syncTimeoutMs: 1000,
     };
   }
 
@@ -549,11 +550,21 @@ export class FakeWorld {
     return Promise.resolve(receipt);
   }
 
+  private verifyCloseSigs(list: Close, sigA: string, sigB: string) {
+    const sigAValid = sigA === closeSig("A", list);
+    const sigBValid = sigB === closeSig("B", list);
+    return { sigAValid, sigBValid, sameDigest: sigAValid && sigBValid };
+  }
+
   private cooperativeExit(
-    list: Close, _sigA: string, _sigB: string, unpaid: SignedVoucher[],
+    list: Close, sigA: string, sigB: string, unpaid: SignedVoucher[],
   ): Promise<TxOutcome> {
     if (!this.automine) return Promise.reject(new Error("fixture 只支持自动出块"));
     if (this.snapshot.phase !== "ACTIVE") return Promise.reject(new Error("account is not active"));
+    const verified = this.verifyCloseSigs(list, sigA, sigB);
+    if (!verified.sigAValid || !verified.sigBValid) {
+      return Promise.reject(new Error("invalid close signature"));
+    }
     if (list.user.toLowerCase() !== this.manifest.user.toLowerCase()
       || list.epoch !== this.snapshot.epoch
       || list.providerA.toLowerCase() !== this.manifest.providerA.toLowerCase()

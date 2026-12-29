@@ -14,13 +14,13 @@ export class EvidenceWriter {
 
   constructor(dir: string) {
     this.dir = dir;
-    mkdirSync(dir, { recursive: true });
   }
 
   async save(name: string, data: unknown): Promise<void> {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(name)) {
       throw new Error("证据文件名必须是不含路径的 .json 文件名：" + name);
     }
+    mkdirSync(this.dir, { recursive: true });
     writeJson(join(this.dir, name), data);
     if (!this.files.includes(name)) this.files.push(name);
   }

@@ -4,13 +4,16 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { pathToFileURL } from "node:url";
-import { JsonRpcProvider, Wallet, getAddress, isAddress } from "ethers";
+import { Wallet, getAddress, isAddress } from "ethers";
 import type { Actors, CreateActors, Manifest } from "../protocol/v1.ts";
 import { httpGateway } from "../protocol/http.ts";
 import { uint } from "../protocol/typed.ts";
 import { expectedFor, inputsFor } from "./expected.ts";
 import { EvidenceWriter, revisionOf } from "./evidence.ts";
+import { applyRunFailure } from "./failure.ts";
+import { waitGateway } from "./gateway-wait.ts";
 import { assertRunId, parseCaseId } from "./ids.ts";
+import { waitForExit } from "./process.ts";
 import type { CaseId } from "./ids.ts";
 import { RealChainOps } from "./real-chain.ts";
 import type { LocalKeys } from "./real-chain.ts";
@@ -71,21 +74,9 @@ function spawnManaged(
 async function stopManaged(managed: ManagedProcess, timeoutMs = 10000): Promise<void> {
   if (managed.exited) return;
   managed.child.kill();
-  const stopped = await Promise.race([
-    managed.exit.then(() => true),
-    delay(timeoutMs).then(() => false),
-  ]);
-  if (stopped) return;
+  if (await waitForExit(managed.exit, timeoutMs)) return;
   managed.child.kill("SIGKILL");
-  const killed = await Promise.race([
-    managed.exit.then(() => true),
-    delay(3000).then(() => false),
-  ]);
-  if (!killed) throw new Error(managed.label + " 无法停止");
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+  if (!await waitForExit(managed.exit, 3000)) throw new Error(managed.label + " 无法停止");
 }
 
 function tail(output: string): string {
@@ -200,20 +191,24 @@ function readKeys(runsDir: string, manifest: Manifest): LocalKeys {
   return keys;
 }
 
-async function waitGateway(
-  gateway: ReturnType<typeof httpGateway>, manifest: Manifest, timeoutMs: number,
-) {
-  return poll(
-    () => gateway.account(manifest.user),
-    value => value.runId === manifest.runId
-      && value.epoch === "1"
-      && value.session.toLowerCase() === manifest.session.toLowerCase()
-      && value.phase === "ACTIVE"
-      && value.gate === "OPEN"
-      && value.available !== null,
-    timeoutMs,
-    250,
-  );
+async function probeChainId(rpcUrl: string, timeoutMs = 5000): Promise<bigint> {
+  let response: Response;
+  try {
+    response = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw new Error("无法连接本地链 " + rpcUrl + "：" + messageOf(error));
+  }
+  if (!response.ok) throw new Error("本地链 RPC 返回 HTTP " + response.status);
+  const payload = await response.json() as { result?: unknown; error?: { message?: string } };
+  if (typeof payload.result !== "string" || !/^0x[0-9a-fA-F]+$/.test(payload.result)) {
+    throw new Error("本地链 RPC 返回无效 eth_chainId：" + (payload.error?.message ?? JSON.stringify(payload)));
+  }
+  return BigInt(payload.result);
 }
 
 export async function runIntegrated(
@@ -257,7 +252,7 @@ export async function runIntegrated(
   const gatewayUrl = "http://127.0.0.1:" + gatewayPort;
   const gateway = httpGateway(gatewayUrl);
   let cleanupError: string | null = null;
-  let failure: string | null = null;
+  let scenarioStarted = false;
 
   try {
     if (statusPort !== 0 && await portOpen(statusPort)) {
@@ -274,14 +269,9 @@ export async function runIntegrated(
     requireFile(cwd, "gateway/main.ts", "C", "启动网关");
     requireFile(cwd, "actors/index.ts", "D", "创建客户端与商家模块");
 
-    const probe = new JsonRpcProvider(rpcUrl, undefined, { cacheTimeout: -1 });
-    try {
-      const network = await probe.getNetwork();
-      if (network.chainId !== 31337n) {
-        throw new Error("8545 的链 ID 不是 31337，实际为 " + network.chainId.toString());
-      }
-    } finally {
-      probe.destroy();
+    const detectedChainId = await probeChainId(rpcUrl);
+    if (detectedChainId !== 31337n) {
+      throw new Error("8545 的链 ID 不是 31337，实际为 " + detectedChainId.toString());
     }
     steps.push({ action: "检查本地 8545 节点和链 ID", actor: "E", detail: { rpcUrl } });
     await runCommand(cwd, ["tools/compile.mjs"], 180000, "编译合约");
@@ -333,9 +323,10 @@ export async function runIntegrated(
     );
     state.stage = "waiting-gateway";
     let readyAccount;
+    const readyController = new AbortController();
     try {
       readyAccount = await Promise.race([
-        waitGateway(gateway, manifest, 60000),
+        waitGateway(gatewayUrl, manifest, 60000, readyController.signal),
         gatewayProcess.exit.then(code => {
           throw new Error("网关进程提前退出（退出码 " + String(code) + "）：" + tail(gatewayProcess!.output));
         }),
@@ -345,6 +336,8 @@ export async function runIntegrated(
         throw new Error(messageOf(error) + "；网关输出：" + tail(gatewayProcess.output));
       }
       throw error;
+    } finally {
+      readyController.abort();
     }
     await writer.save("gateway-ready.json", readyAccount);
 
@@ -385,7 +378,10 @@ export async function runIntegrated(
       gatewayControl,
       evidence: (name, data) => writer.save(name, data),
       steps,
+      syncTimeoutMs: 30000,
     };
+    scenarioStarted = true;
+    steps.push({ action: "开始执行业务场景", actor: "E", detail: { caseId } });
     const observation = await scenarios[caseId](deps);
     result.actual = observation.actual;
     result.passed = compareExpected(result.expected, result.actual).length === 0;
@@ -394,9 +390,7 @@ export async function runIntegrated(
     }
     steps.push({ action: "核对演练结果", actor: "E", detail: { passed: result.passed } });
   } catch (error) {
-    failure = messageOf(error);
-    result.error = failure;
-    result.passed = result.actual === null ? null : false;
+    applyRunFailure(result, scenarioStarted, error);
   } finally {
     state.stage = "cleanup";
     if (chain) {

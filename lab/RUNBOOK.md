@@ -67,8 +67,10 @@ node lab/run.ts S4B <runId>
 | S4A | A 先收 50，B 持 15 的票；停单、核账、两家签同一清单、主钱包一笔交易清退；最终 50+15+35=100 | `s4-prep.json`、`s4a-close.json`、`s4a-receipt.json` |
 | S4B | 同一初始状态停网关且 3001 不可达；主钱包冻结，提前提款失败；B 窗口内收 15；到期用户取回 35 | `s4b-offline.json`、`s4b-freeze.json`、`s4b-early-withdraw.json`、`s4b-receipts.json` |
 
-`result.json` 固定包含 `caseId/runId/revision/mode/inputs/steps/expected/actual/passed/evidence/error`。未执行项保留 `actual:null`、`passed:null`；已执行但金额或状态不符时 `passed:false`，并写明首个不符字段路径。
+`result.json` 固定包含 `caseId/runId/revision/mode/inputs/steps/expected/actual/passed/evidence/error`。未执行项保留 `actual:null`、`passed:null`；场景已经开始但运行中失败时 `passed:false`，`actual` 记录 `failedDuringScenario` 和失败原因；已执行但金额或状态不符时 `passed:false`，并写明首个不符字段路径。
+
+证据目录在首次写证据时才创建，A 的部署脚本启动前不会出现 `runs/<runId>/`；运行失败时仍会写入最终 `result.json`。网关等待可被 `AbortSignal` 取消，子进程退出后不保留后台定时器。
 
 ## 4. 当前验证边界
 
-本分支只提交 `lab/` 的编排与自测。A、C、D 的入口和 A/B 合约尚未在本分支合并时，`node lab/run.ts` 会写出失败原因并以非 0 退出，不会伪造 `integrated` 结果。六个场景的 `fixture` 结果只证明 E 的编排和断言逻辑；系统验收仍需在 A 至 D 合并后的同一提交上逐项补跑。
+本分支已同步包含 A/B/C 入口和组合合约的最新 `main`，但 D 的 `actors/index.ts` 仍未合并。缺少 D 入口时，`node lab/run.ts` 会写出失败原因、保持 `actual`/`passed` 为 `null` 并以非 0 退出，不会伪造 `integrated` 结果。六个场景的 `fixture` 结果和 `RealChainOps` 的进程内链验证只覆盖 E 的编排、断言与链适配；系统验收仍需在 D 合并后的同一提交上逐项补跑。

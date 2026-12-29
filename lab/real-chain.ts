@@ -4,7 +4,7 @@ import {
   Contract, JsonRpcProvider, Wallet, getAddress, verifyTypedData,
 } from "ethers";
 import type {
-  InterfaceAbi, TransactionReceipt, TransactionResponse,
+  InterfaceAbi, JsonRpcApiProvider, TransactionReceipt, TransactionResponse,
 } from "ethers";
 import { closeTypes, domain } from "../protocol/typed.ts";
 import type { Close, Manifest, SignedVoucher } from "../protocol/v1.ts";
@@ -30,7 +30,7 @@ function dynamic(contract: unknown): DynamicContract {
 }
 
 export class RealChainOps implements ChainOps {
-  readonly provider: JsonRpcProvider;
+  readonly provider: JsonRpcApiProvider;
   readonly manifest: Manifest;
   readonly user: Wallet;
   readonly sessionSigner: Wallet;
@@ -41,16 +41,22 @@ export class RealChainOps implements ChainOps {
 
   constructor(options: {
     cwd: string;
-    rpcUrl: string;
+    rpcUrl?: string;
+    provider?: JsonRpcApiProvider;
     manifest: Manifest;
     keys: LocalKeys;
   }) {
     this.manifest = options.manifest;
-    this.provider = new JsonRpcProvider(
-      options.rpcUrl,
-      Number(options.manifest.chainId),
-      { cacheTimeout: -1 },
-    );
+    if (options.provider) {
+      this.provider = options.provider;
+    } else {
+      if (!options.rpcUrl) throw new Error("RealChainOps 需要 rpcUrl 或 provider");
+      this.provider = new JsonRpcProvider(
+        options.rpcUrl,
+        Number(options.manifest.chainId),
+        { cacheTimeout: -1 },
+      );
+    }
     this.user = new Wallet(options.keys.user, this.provider);
     this.sessionSigner = new Wallet(options.keys.session, this.provider);
     this.providerASigner = new Wallet(options.keys.providerA, this.provider);
@@ -179,10 +185,16 @@ export class RealChainOps implements ChainOps {
   }
 
   async verifyClose(list: Close, sigA: string, sigB: string) {
-    const signerA = verifyTypedData(domain(this.manifest), closeTypes, list, sigA);
-    const signerB = verifyTypedData(domain(this.manifest), closeTypes, list, sigB);
-    const sigAValid = sameAddress(signerA, this.manifest.providerA);
-    const sigBValid = sameAddress(signerB, this.manifest.providerB);
+    const verify = (signature: string, expected: string): boolean => {
+      try {
+        const signer = verifyTypedData(domain(this.manifest), closeTypes, list, signature);
+        return sameAddress(signer, expected);
+      } catch {
+        return false;
+      }
+    };
+    const sigAValid = verify(sigA, this.manifest.providerA);
+    const sigBValid = verify(sigB, this.manifest.providerB);
     return { sigAValid, sigBValid, sameDigest: sigAValid && sigBValid };
   }
 

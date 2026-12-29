@@ -92,7 +92,7 @@ async function prepareS4(deps: LabDeps, save: (name: string, data: unknown) => P
     () => deps.gateway.account(deps.manifest.user),
     value => value.registeredA === "5000" && value.registeredB === "1500"
       && value.settledA === "5000" && value.available === "3500",
-    30000,
+    deps.syncTimeoutMs ?? 30000,
   );
   const snapshot = await deps.chain.snapshot(deps.manifest.user);
   await save("s4-prep.json", {
@@ -119,17 +119,28 @@ export const basic: Scenario = async deps => {
   const user = deps.manifest.user;
 
   const first = await invoke(deps, "basic-a", "A", "45", "100", "6000");
+  const digest = voucherDigest(deps.manifest, first.ticket.voucher);
+  const registration = await deps.gateway.lookup(first.request.requestId);
   await save("basic-usage.json", {
     usage: first.usage,
     ticket: first.ticket,
-    digest: voucherDigest(deps.manifest, first.ticket.voucher),
+    digest,
+    registration,
   });
 
   const before = await deps.chain.snapshot(user);
   await save("basic-snapshot-before.json", before);
   const settle = await deps.chain.settle("A", first.ticket);
   const after = await deps.chain.snapshot(user);
-  const account = await deps.gateway.account(user);
+  const syncTimeoutMs = deps.syncTimeoutMs ?? 30000;
+  const account = await poll(
+    () => deps.gateway.account(user),
+    value => value.balance === after.balance
+      && value.settledA === after.settledA
+      && value.settledB === after.settledB
+      && BigInt(value.blockNumber) >= BigInt(after.blockNumber),
+    syncTimeoutMs,
+  );
   const providerBalance = await deps.chain.tokenBalance(deps.manifest.providerA);
   await save("basic-receipts.json", { settle });
   await save("basic-snapshot-after.json", after);
@@ -139,6 +150,7 @@ export const basic: Scenario = async deps => {
     deposit: "10000",
     reserveLimit: "6000",
     usage: first.usage,
+    registration: { status: registration.status, digestMatches: registration.digest === digest },
     latestA: ticketSummary(first.ticket),
     settle: { status: settle.status, amount: amountOf(before.settledA, after.settledA) },
     providerAReceived: providerBalance,
@@ -246,6 +258,33 @@ export const s2: Scenario = async deps => {
   const totalFee = usages.reduce((sum, item) => sum + BigInt(item.fee), 0n).toString();
   const historyFee = history.reduce((sum, item) => sum + BigInt(item.fee), 0n).toString();
   const digest = voucherDigest(deps.manifest, latest.voucher);
+  const expectedIds = new Set(
+    Array.from({ length: 1000 }, (_item, index) =>
+      requestId(deps.runId, "s2-" + String(index).padStart(4, "0"))),
+  );
+  const historyIds = history.map(item => item.requestId);
+  const historyIntegrity = {
+    uniqueRequestIds: new Set(historyIds).size === history.length,
+    expectedRequestIds: history.length === 1000 && historyIds.every(id => expectedIds.has(id)),
+    allAccepted: history.every(item => item.state === "ACCEPTED"),
+    unitsMatch: history.every(item => item.units === "1"),
+    unitPriceMatch: history.every(item => item.unitPrice === "5"),
+    feeMatch: history.every(item => item.fee === "5"),
+  };
+  const closeList: Close = {
+    user,
+    epoch: EPOCH,
+    providerA: deps.manifest.providerA,
+    totalA: "5000",
+    providerB: deps.manifest.providerB,
+    totalB: "0",
+  };
+  const closeSignatures = await deps.actors.signClose(closeList);
+  const closeDigest = TypedDataEncoder.hash(domain(deps.manifest), closeTypes, closeList);
+  const noPendingTicket = history.length === 1000
+    && historyIntegrity.allAccepted
+    && latest.voucher.nonce === "1000"
+    && latest.voucher.cumulativeAmount === "5000";
   await save("s2-history.json", {
     count: history.length,
     totalFee: historyFee,
@@ -253,6 +292,8 @@ export const s2: Scenario = async deps => {
     last: history[history.length - 1] ?? null,
     latest,
     digest,
+    integrity: historyIntegrity,
+    closeCheck: { list: closeList, signatures: closeSignatures, digest: closeDigest },
     elapsedMs: Date.now() - started,
   });
   await save("s2-account-after-confirm.json", account);
@@ -311,6 +352,8 @@ export const s2: Scenario = async deps => {
     totalFee,
     historyCount: history.length,
     historyFeeSum: historyFee,
+    historyIntegrity,
+    noPendingTicket,
     latestA: ticketSummary(latest),
     accountAfterConfirm: account,
     tamperedAmount: { rejected: amountRejected, settledA: afterTamperedAmount.settledA },
@@ -362,25 +405,30 @@ export const s3: Scenario = async deps => {
     });
 
     await deps.chain.mine();
-    automineOff = false;
     await deps.chain.setAutomine(true);
+    automineOff = false;
     const firstSettle = await deps.chain.waitReceipt(broadcast.hash);
+    const snapshotAfterFirst = await deps.chain.snapshot(user);
+    const syncTimeoutMs = deps.syncTimeoutMs ?? 30000;
     const accountAfterFirst = await poll(
       () => deps.gateway.account(user),
-      value => value.settledA === "4500" && value.balance === "5500",
-      30000,
+      value => value.settledA === snapshotAfterFirst.settledA
+        && value.balance === snapshotAfterFirst.balance
+        && BigInt(value.blockNumber) >= BigInt(snapshotAfterFirst.blockNumber),
+      syncTimeoutMs,
     );
-    const snapshotAfterFirst = await deps.chain.snapshot(user);
 
     const secondTicket = await deps.actors.latest(deps.manifest.providerA);
     if (!secondTicket) throw new Error("S3 第二张票没有登记");
     const secondSettle = await deps.chain.settle("A", secondTicket);
+    const snapshotAfterSecond = await deps.chain.snapshot(user);
     const accountAfterSecond = await poll(
       () => deps.gateway.account(user),
-      value => value.settledA === "5000" && value.balance === "5000",
-      30000,
+      value => value.settledA === snapshotAfterSecond.settledA
+        && value.balance === snapshotAfterSecond.balance
+        && BigInt(value.blockNumber) >= BigInt(snapshotAfterSecond.blockNumber),
+      syncTimeoutMs,
     );
-    const snapshotAfterSecond = await deps.chain.snapshot(user);
 
     let replayOldRejected = false;
     let replayOldError: string | null = null;
@@ -408,8 +456,10 @@ export const s3: Scenario = async deps => {
       replayNew: { rejected: replayNewRejected, error: replayNewError },
     });
     await save("s3-snapshot-after-first.json", snapshotAfterFirst);
+    await save("s3-account-after-first.json", accountAfterFirst);
     await save("s3-snapshot-after-second.json", snapshotAfterSecond);
     await save("s3-account-after-second.json", accountAfterSecond);
+    await save("s3-snapshot-after-replay.json", afterReplay);
 
     const actual = {
       deposit: "10000",
@@ -421,6 +471,7 @@ export const s3: Scenario = async deps => {
       availableWhilePending: accountWhilePending.available,
       firstSettle: { status: firstSettle.status, amount: amountOf(before.settledA, snapshotAfterFirst.settledA) },
       snapshotAfterFirst: summary(snapshotAfterFirst),
+      accountAfterFirst,
       availableAfterFirst: accountAfterFirst.available,
       secondTicket: ticketSummary(secondTicket),
       secondSettle: { status: secondSettle.status, amount: amountOf(snapshotAfterFirst.settledA, snapshotAfterSecond.settledA) },
@@ -428,6 +479,7 @@ export const s3: Scenario = async deps => {
       availableAfterSecond: accountAfterSecond.available,
       replayOld: { rejected: replayOldRejected },
       replayNew: { rejected: replayNewRejected },
+      snapshotAfterReplay: summary(afterReplay),
       providerAReceived: providerBalance,
       transactionHash: broadcast.hash,
     };
@@ -459,7 +511,7 @@ export const s4a: Scenario = async deps => {
   const accountClosing = await poll(
     () => deps.gateway.account(user),
     value => value.gate === "CLOSING" && value.available === null,
-    30000,
+    deps.syncTimeoutMs ?? 30000,
   );
   const before = await deps.chain.snapshot(user);
   await save("s4a-snapshot-before-exit.json", before);
@@ -469,7 +521,7 @@ export const s4a: Scenario = async deps => {
   const accountAfter = await poll(
     () => deps.gateway.account(user),
     value => value.phase === "CLOSED" && value.gate === "CLOSED",
-    30000,
+    deps.syncTimeoutMs ?? 30000,
   );
   const balances = {
     providerA: await deps.chain.tokenBalance(deps.manifest.providerA),

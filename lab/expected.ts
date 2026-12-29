@@ -6,11 +6,13 @@ const expected: Record<CaseId, Record<string, unknown>> = {
     deposit: "10000",
     reserveLimit: "6000",
     usage: { units: "45", unitPrice: "100", fee: "4500", state: "ACCEPTED" },
+    registration: { status: "CONFIRMED", digestMatches: true },
     latestA: { nonce: "1", cumulativeAmount: "4500" },
     settle: { status: "success", amount: "4500" },
     providerAReceived: "4500",
     snapshotAfter: { phase: "ACTIVE", balance: "5500", settledA: "4500", settledB: "0" },
     accountAfter: {
+      balance: "5500", settledA: "4500", settledB: "0",
       registeredA: "4500", registeredB: "0", reserved: "0", available: "5500", gate: "OPEN",
     },
   },
@@ -33,6 +35,15 @@ const expected: Record<CaseId, Record<string, unknown>> = {
     totalFee: "5000",
     historyCount: 1000,
     historyFeeSum: "5000",
+    historyIntegrity: {
+      uniqueRequestIds: true,
+      expectedRequestIds: true,
+      allAccepted: true,
+      unitsMatch: true,
+      unitPriceMatch: true,
+      feeMatch: true,
+    },
+    noPendingTicket: true,
     latestA: { nonce: "1000", cumulativeAmount: "5000" },
     accountAfterConfirm: {
       registeredA: "5000", registeredB: "0", reserved: "0", available: "5000",
@@ -60,6 +71,10 @@ const expected: Record<CaseId, Record<string, unknown>> = {
     snapshotAfterFirst: {
       phase: "ACTIVE", balance: "5500", settledA: "4500", settledB: "0",
     },
+    accountAfterFirst: {
+      balance: "5500", settledA: "4500", settledB: "0",
+      registeredA: "5000", registeredB: "0", reserved: "0", available: "5000", gate: "OPEN",
+    },
     availableAfterFirst: "5000",
     secondTicket: { nonce: "2", cumulativeAmount: "5000" },
     secondSettle: { status: "success", amount: "500" },
@@ -69,6 +84,9 @@ const expected: Record<CaseId, Record<string, unknown>> = {
     availableAfterSecond: "5000",
     replayOld: { rejected: true },
     replayNew: { rejected: true },
+    snapshotAfterReplay: {
+      phase: "ACTIVE", balance: "5000", settledA: "5000", settledB: "0",
+    },
     providerAReceived: "5000",
   },
   S4A: {

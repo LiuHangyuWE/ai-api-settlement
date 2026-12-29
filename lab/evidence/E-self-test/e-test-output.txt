@@ -2,24 +2,41 @@
 > ai-api-settlement@0.1.0 test
 > node tools/test.mjs E
 
-✔ E 接口基线 | 临时端口回放与独立票据读取 (51.3802ms)
-✔ E BASIC fixture | 正确实收额检查通过 (0.8067ms)
-✔ E BASIC fixture | 实收额少一个最小单位时失败并指出字段 (0.1912ms)
-✔ E 入口 fixture | 缺少 A/C/D 入口时写出失败原因并返回未通过 (74.4761ms)
-✔ E 场景 fixture | BASIC 编排与断言 (5.5498ms)
-✔ E 场景 fixture | S1 编排与断言 (1.2816ms)
-✔ E 场景 fixture | S2 编排与断言 (189.3746ms)
-✔ E 场景 fixture | S3 编排与断言 (1.2494ms)
-✔ E 场景 fixture | S4A 编排与断言 (1.1635ms)
-✔ E 场景 fixture | S4B 编排与断言 (0.9072ms)
-✔ E 场景 fixture | 旧回执、缺失证据和伪报可接额度都不能通过 (0.1983ms)
-✔ E 场景 fixture | 网关未被真正停掉时 S4B 判失败 (1.0415ms)
-✔ E 状态服务 fixture | 临时端口应答且停止后不可达 (29.6198ms)
-ℹ tests 13
+✔ E 接口基线 | 临时端口回放与独立票据读取 (62.4445ms)
+✔ E BASIC fixture | 正确实收额检查通过 (1.0015ms)
+✔ E BASIC fixture | 实收额少一个最小单位时失败并指出字段 (0.2714ms)
+✔ E 证据 fixture | 首次写入前不创建运行目录 (3.1426ms)
+✔ E 结果 fixture | 前置条件失败保持未执行语义 (0.6732ms)
+✔ E 结果 fixture | 场景开始后失败标记为 false 并保留原因 (0.4317ms)
+✔ E 网关等待 fixture | 请求未返回时 AbortSignal 能立即取消 (79.3103ms)
+编译完成。8 个项目源文件，solc 0.8.30+commit.73712a01.Emscripten.clang
+✔ E 进程内链 | RealChainOps 时间边界与损坏签名核验 (4894.1153ms)
+✔ E 入口 fixture | 缺少 A/C/D 入口时写出失败原因并返回未通过 (172.545ms)
+✔ E 入口 fixture | 已存在的 runDir 被拒绝且不覆盖 (2.2159ms)
+✔ E 入口 fixture | A 部署启动前 runDir 必须不存在 (359.3373ms)
+✔ E 场景 fixture | 陈旧的 BASIC 账户快照会等待同步而不是直接通过 (221.9992ms)
+✔ E 场景 fixture | 一直陈旧的 BASIC 账户快照不能被判为通过 (217.9861ms)
+✔ E 场景 fixture | BASIC 登记回执摘要不符时指出 registration 字段 (1.4995ms)
+✔ E 场景 fixture | S2 重复 requestId 或 VERIFYING 流水不能通过 (294.4516ms)
+✔ E 场景 fixture | S3 恢复自动出块第一次失败时 finally 会重试 (1.4962ms)
+✔ E 场景 fixture | 清单签名被篡改时 FakeWorld 和 S4A 拒绝 (2.1901ms)
+✔ E 场景 fixture | 证据写入失败时场景失败 (0.5378ms)
+✔ E 场景 fixture | BASIC 编排与断言 (8.4968ms)
+✔ E 场景 fixture | S1 编排与断言 (1.6547ms)
+✔ E 场景 fixture | S2 编排与断言 (302.075ms)
+✔ E 场景 fixture | S3 编排与断言 (1.5639ms)
+✔ E 场景 fixture | S4A 编排与断言 (1.3645ms)
+✔ E 场景 fixture | S4B 编排与断言 (1.3087ms)
+✔ E 场景 fixture | 旧回执、缺失证据和伪报可接额度都不能通过 (0.3469ms)
+✔ E 场景 fixture | 网关未被真正停掉时 S4B 判失败 (1.4734ms)
+✔ E 状态服务 fixture | 临时端口应答且停止后不可达 (42.6096ms)
+✔ E 轮询 fixture | AbortSignal 取消等待，不等到 60 秒超时 (25.057ms)
+✔ E 进程等待 fixture | 正常退出和超时后都不残留定时器 (14.4501ms)
+ℹ tests 29
 ℹ suites 0
-ℹ pass 13
+ℹ pass 29
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 1142.2793
+ℹ duration_ms 11740.8152

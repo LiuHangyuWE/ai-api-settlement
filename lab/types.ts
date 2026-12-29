@@ -60,6 +60,7 @@ export type LabDeps = {
   gatewayControl: GatewayControl;
   evidence: EvidenceSink;
   steps: Step[];
+  syncTimeoutMs?: number;
 };
 
 export type ScenarioObservation = {

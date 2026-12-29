@@ -58,22 +58,40 @@ export function messageOf(error: unknown): string {
   }
 }
 
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error("等待已取消"));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("等待已取消"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export async function poll<T>(
   read: () => Promise<T>,
   accept: (value: T) => boolean,
   timeoutMs: number,
   intervalMs = 200,
+  signal?: AbortSignal,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown = null;
   let lastValue: T | null = null;
   while (true) {
+    if (signal?.aborted) throw new Error("等待已取消");
     try {
       const value = await read();
       lastValue = value;
       if (accept(value)) return value;
     } catch (error) {
       lastError = error;
+      if (signal?.aborted) throw new Error("等待已取消");
     }
     if (Date.now() >= deadline) {
       if (lastError && lastValue === null) {
@@ -81,6 +99,6 @@ export async function poll<T>(
       }
       throw new Error("等待超时，最后一次返回值：" + JSON.stringify(lastValue));
     }
-    await new Promise(resolve => setTimeout(resolve, intervalMs));
+    await wait(intervalMs, signal);
   }
 }
