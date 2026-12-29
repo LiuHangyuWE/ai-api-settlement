@@ -35,7 +35,7 @@ Close(address user,uint256 epoch,address providerA,uint256 totalA,address provid
 
 ## 3. 网关 HTTP 接口
 
-C 在 `127.0.0.1:3001` 挂载 [共享路由](../protocol/http.ts)。D、E 通过 `httpGateway(base)` 调用，单测可传相同接口的替身。请求和响应为 JSON，成功用 HTTP 200。下表中的具名结构见 [v1.ts](../protocol/v1.ts)。运行时校验由 C 负责。
+C 在 `127.0.0.1:3001` 挂载 [共享路由](../protocol/http.ts)。D、E 和 Web 应用通过 `httpGateway(base)` 调用，单测可传相同接口的替身。请求和响应为 JSON，成功用 HTTP 200。下表中的具名结构见 [v1.ts](../protocol/v1.ts)。运行时校验由 C 负责。
 
 | 方法与路径 | 输入 | 返回和约束 |
 |---|---|---|
@@ -45,6 +45,8 @@ C 在 `127.0.0.1:3001` 挂载 [共享路由](../protocol/http.ts)。D、E 通过
 | `POST /reservations/{id}/refuse` | `{reason:"DECLINED"}` 或 `{reason:"TIMEOUT"}` | `Receipt`。商家已交付但用户未签认时主动报告。保留上限并暂停该用户两家新单。重复报告不重复预留 |
 | `GET /accounts/{user}` | 路径中的用户地址 | `Account`，含链快照、runId、两家已登记累计额、在途总额、可接额度和接单状态 |
 | `POST /accounts/{user}/prepare-close` | `{epoch}` | 先停新单。仍有在途时返回 `{status:"WAITING",pendingIds:[...]}`，清空后返回 `{status:"READY",list}`。可重复查询，不自动恢复新单 |
+
+**Web 应用接入。** [前端](../frontend/README.md#网关联调)使用 `httpGateway('/gateway')`，由同源代理转发到 C。预留成功只表示已占用额度。交付后可报告拒签，或导入在页面外签好的 `Confirmation`，由 C 验签登记。关账返回 `READY` 时页面提供待签清单，签名和链上交易仍由对应钱包完成。v1 只支持按编号查回执，网页不能据此获取全量历史。
 
 **一次调用的状态。** `RESERVED` 为已占额，`AWAITING_SIGNATURE` 为拒签待补，均返回 `digest:null`。正常签票或补签后为 `CONFIRMED`，带摘要。清退时把仍未签认的记录改为 `EXPIRED`。已确认记录留作历史核账，能否兑付仍由链上阶段判定。
 

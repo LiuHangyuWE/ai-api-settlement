@@ -4,14 +4,16 @@
 
 ## 起步自测
 
-从仓库根目录运行 `npm test -- A`。当前用例只检查组合所需的函数和票面能否正确编码。接着在 `test/` 增加真实开通用例，先让用户获得 10000 个最小单位并授权，再入金、查询快照。断言用户代币减少 10000、金库增加 10000、首轮为 1、两家水位为 0。
+从仓库根目录运行 `npm test -- A`。[合约用例](test/vault-core.test.ts)覆盖开通、验签、差额兑付和部署。核对首次开通时用户代币减少 10000 个最小单位、金库增加 10000、首轮为 1、两家水位为 0。
+
+主分支已合入 [部署脚本](deploy.ts)。[Web 应用连接本机网关](../../docs/local.md#连接本机网关)和 E 的内部实验都使用公开的 `deployment.json`。部署后金库尚未开通，测试主钱包需要另行授权和入金。
 
 ## 本模块全部任务
 
-1. 在本目录新增两位精度的 `TestToken.sol`。实现构造参数校验、`open` 和 `getAccountSnapshot`。按用户隔离本金，按用户、轮次、商家记录已结累计。开通下一轮时旧票不得复用。
+1. 维护两位精度的 [TestToken](TestToken.sol)。实现构造参数校验、`open` 和 `getAccountSnapshot`。按用户隔离本金，按用户、轮次、商家记录已结累计。开通下一轮时旧票不得复用。
 2. 按 [接口协议](../../docs/interfaces.md) 实现 `settle`、消费票校验和差额兑付。支付额取新累计减旧水位，先比大小，旧票拒付。允许第一张上链票的票号为 1,000。真实到账以收款方代币余额差值为准。
-3. 实现 [VaultPort](../shared/VaultPort.sol) 的全部内部方法，替换 `CorePending`。`_typedHash` 只加本合约签名域。`_payDelta` 验签和记账，不重复要求外层调用者是商家。`_markFrozen` 写入截止，`_closeAndRefund` 用兑付后的余额退款并清退，零余额也能清退。退出入口由 B 编写。
-4. 新增 `deploy.ts`。执行 `node chain/core/deploy.ts <runId>` 时部署 `TestToken` 和组合合约 `ApiVault`，按[运行约定](../../docs/local.md)写入文件。不要部署测试账本或在部署阶段替用户开通。
+3. 实现 [VaultPort](../shared/VaultPort.sol) 的全部内部方法。`_typedHash` 只加本合约签名域。`_payDelta` 验签和记账，不重复要求外层调用者是商家。`_markFrozen` 写入截止，`_closeAndRefund` 用兑付后的余额退款并清退，零余额也能清退。退出入口由 B 编写。
+4. 执行 `node chain/core/deploy.ts <runId>` 时部署 `TestToken` 和组合合约 `ApiVault`，按[运行约定](../../docs/local.md)写入文件。不要部署测试账本或在部署阶段替用户开通。
 
 ## 不等任何人的自测
 

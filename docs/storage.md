@@ -57,3 +57,15 @@ available     = balance - (registeredA - settledA) - (registeredB - settledB) - 
 `ticket_json` 遵守 `SignedVoucher`。签名和票面一起保存。已收票与暂存票都能找到本商家对应的 `usage_log`。`usage_log.state` 取 `UNSIGNED / VERIFYING / ACCEPTED`。如需内部执行状态由 D 自定，不作为对外结果。客户端和商家各自提交本地事务，不能假设一次写入覆盖两个库。
 
 新请求成功交付后，先写入流水和待核票，再请求网关登记。编号与摘要相符才替换已收票，清空暂存并把流水置为 `ACCEPTED`。丢失回复保留两张票，等待核对。拒签时只有流水和预留，没有可兑付的新票。1,000 次正常调用结束后应有 1,000 条业务流水、一张已收票、零张暂存票。不要把 1,000 份完整签名复制进流水。
+
+## 4. Web 应用的浏览器存储
+
+[Web 应用](../frontend/src/usePlatform.tsx)使用当前站点的 `localStorage`。演示账本与网关记录分开保存，切换模式不会把演示记录提交给 C。
+
+| 键 | 内容 |
+|---|---|
+| `apivault.demo.v1` | 浏览器演示账本和模拟时间偏移。可在「接入设置」重置 |
+| `apivault.deployment` | 连接样例网关或 C 所使用的公开部署信息。返回演示模式时移除 |
+| `apivault.receipts.<chainId>.<vault>.<runId>.<user>.<epoch>` | 当前浏览器发起或查询过的请求摘要，按部署、用户和轮次隔离。预留前先记为 `UNKNOWN`，结果不明时可按原编号查询 |
+
+浏览器不保存私钥或导入的票据签名。网关模式下的账户快照和关账准备结果只保存在页面内存中。网关不可达时隐藏旧额度，本地记录不能代替 C 的账本、D 的持票记录或 E 的运行证据。
