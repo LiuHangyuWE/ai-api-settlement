@@ -2,7 +2,13 @@ import { createRoot } from 'react-dom/client'
 import { useEffect, useState } from 'react'
 import { Bell, Blocks, BookOpen, CheckCircle2, ChevronDown, ChevronRight, CircleAlert,
   CircleX, FlaskConical, History, LayoutDashboard, Menu, PanelLeft, PlugZap, RefreshCw,
-  Settings2, SquareTerminal, Vault as VaultIcon, WalletCards, X } from 'lucide-react'
+  Settings2, SquareTerminal, Vault as VaultIcon, WalletCards, X, ReceiptText, CircleUserRound } from 'lucide-react'
+import { useIdentity } from './useIdentity.ts'
+import type { Identity } from './useIdentity.ts'
+import { useArchive } from './useArchive.ts'
+import { Account } from './Account.tsx'
+import { History as BillHistory } from './History.tsx'
+import type { Cloud, Statement } from './accountTypes.mts'
 import { usePlatform } from './usePlatform.tsx'
 import type { Platform } from './usePlatform.tsx'
 import { Overview } from './Overview.tsx'
@@ -18,8 +24,10 @@ const pages = {
   overview: { title: '结算概览', icon: LayoutDashboard, view: Overview },
   invoke: { title: 'API 调用', icon: SquareTerminal, view: Invoke },
   records: { title: '调用记录', icon: History, view: Records },
+  history: { title: '历史账单', icon: ReceiptText, view: BillHistory },
   settlements: { title: '结算中心', icon: WalletCards, view: Settlements },
   vault: { title: '金库管理', icon: VaultIcon, view: Vault },
+  account: { title: '账户与同步', icon: CircleUserRound, view: Account },
   settings: { title: '接入设置', icon: Settings2, view: Settings },
   guide: { title: '使用指南', icon: BookOpen, view: Guide },
 }
@@ -39,7 +47,7 @@ function Sidebar({ page, app, close }: { page: Page; app: Platform; close: () =>
     <nav>
       {['工作台', '系统'].map((label, i) => <div className="nav-section" key={label}>
         <div className="nav-label">{label}</div>
-        {(i === 0 ? keys.slice(0, 5) : keys.slice(5)).map(key => {
+        {(i === 0 ? keys.slice(0, keys.indexOf('account')) : keys.slice(keys.indexOf('account'))).map(key => {
           const { title, icon: Icon } = pages[key]
           return <a href={'#' + key} key={key} onClick={close} aria-current={page === key ? 'page' : undefined}>
             <Icon size={19}/>{title}
@@ -56,7 +64,7 @@ function Sidebar({ page, app, close }: { page: Page; app: Platform; close: () =>
   </aside>
 }
 
-function Header({ page, app, toggle }: { page: Page; app: Platform; toggle: () => void }) {
+function Header({ page, app, cloud, toggle }: { page: Page; app: Platform; cloud: Cloud; toggle: () => void }) {
   const { live, ledger, manifest, busy, error } = app
   const [popup, setPopup] = useState<'account' | 'bell'>()
   const pending = ledger?.calls.filter(isPending) || []
@@ -82,16 +90,18 @@ function Header({ page, app, toggle }: { page: Page; app: Platform; toggle: () =
       <button className="row wallet-btn" aria-label="账户信息" onClick={() => setPopup('account')}>
         <span className="avatar">{Array.from({ length: 25 }, (_, i) =>
           <i key={i} style={{ opacity: [.22, .6, 1][parseInt(wallet[2 + Math.floor(i / 5) * 3 + Math.abs(i % 5 - 2)], 16) % 3] }}/>)}</span>
-        <span className="desktop">{short(wallet)}</span><ChevronDown size={15}/>
+        <span className="desktop profile-label">{cloud.user?.displayName ?? '访客'}</span><ChevronDown size={15}/>
       </button>
     </div>
     {popup === 'account' && <Modal title="账户信息" onClose={() => setPopup(undefined)}>
       <Details fields={[
-        ['用户地址', <>{wallet}<CopyButton value={wallet}/></>],
+        ['Web 账户', cloud.user ? cloud.user.displayName + ' · @' + cloud.user.username : '访客'],
+        ['钱包地址', <>{wallet}<CopyButton value={wallet}/></>],
         ['运行编号', ledger?.account.runId ?? '—'], ['区块高度', ledger?.account.blockNumber ?? '—'],
         ...(live ? [['最近同步', dateTime(app.syncedAt, true)]] as [string, string][] : []),
         ['接单状态', ledger ? gateNames[ledger.account.gate] : '不可用'],
       ]}/>
+      <a className="btn primary" href="#account" onClick={() => setPopup(undefined)}>{cloud.user ? '账户与同步' : '登录或创建账户'}<ChevronRight size={16}/></a>
       <a className="link" href="#settings" onClick={() => setPopup(undefined)}>接入设置<ChevronRight size={16}/></a>
     </Modal>}
     {popup === 'bell' && <Modal title="通知" onClose={() => setPopup(undefined)}>
@@ -107,7 +117,9 @@ function Header({ page, app, toggle }: { page: Page; app: Platform; toggle: () =
   </header>
 }
 
-function Content({ page, app }: { page: Page; app: Platform }) {
+function Content({ page, app, cloud, bills }: { page: Page; app: Platform; cloud: Cloud; bills: Statement[] }) {
+  if (page === 'account') return <Account cloud={cloud}/>
+  if (page === 'history') return <BillHistory bills={bills} cloud={cloud}/>
   if (page === 'settings') return <Settings app={app}/>
   if (page === 'guide') return <Guide/>
   const View = pages[page].view
@@ -133,13 +145,20 @@ function Content({ page, app }: { page: Page; app: Platform }) {
 }
 
 function App() {
-  const app = usePlatform()
+  const identity = useIdentity()
+  if (identity.loading) return <main className="startup"><RefreshCw className="spin"/>正在打开 ApiVault</main>
+  return <Workspace key={identity.user?.id ?? 'guest'} identity={identity}/>
+}
+
+function Workspace({ identity }: { identity: Identity }) {
+  const { cloud, bills, capture } = useArchive(identity)
+  const app = usePlatform(identity.user?.id, capture)
   const [page, setPage] = useState(route)
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem('apivault.sidebar') === 'collapsed' } catch { return false }
   })
   const [drawer, setDrawer] = useState(false)
-  const { notice } = app
+  const notice = app.notice.text ? app.notice : { text: identity.notice, failed: false }
   useEffect(() => {
     const change = () => { setPage(route()); setDrawer(false); window.scrollTo(0, 0) }
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') setDrawer(false) }
@@ -176,8 +195,8 @@ function App() {
     {drawer && <button aria-label="收起菜单" className="scrim mobile" onClick={toggle}/>}
     <Sidebar page={page} app={app} close={() => setDrawer(false)}/>
     <div className="workspace" inert={drawer}>
-      <Header page={page} app={app} toggle={toggle}/>
-      <main><Content app={app} page={page}/></main>
+      <Header page={page} app={app} cloud={cloud} toggle={toggle}/>
+      <main><Content app={app} page={page} cloud={cloud} bills={bills}/></main>
     </div>
     {notice.text && <div className={'toast' + (notice.failed ? ' failure' : '')} role="status" popover="manual"
       ref={el => { if (el && !el.matches(':popover-open')) el.showPopover() }}>

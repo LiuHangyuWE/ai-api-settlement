@@ -50,6 +50,8 @@ C 在 `127.0.0.1:3001` 挂载 [共享路由](../protocol/http.ts)。D、E 和 We
 
 在本机部署中，[浏览器钱包](../frontend/README.md#使用浏览器钱包)可直接读取链上快照，逐笔确认 `approve`、`open`、`freeze` 和 `withdraw`。这些调用不经过 C。网关不可达时仍能核对链上金库、冻结或到期提款，链上余额不能代替网关的可用额度。
 
+**Web 账户服务。** 同源 `/api/` 由 [Web 服务](../frontend/server/app.mts)处理，独立于上述六个网关接口。`GET /api/me` 查询资料和登录设备。注册、登录、修改显示名、改密、撤销登录和退出分别使用 `POST` 到 `/api/register`、`/api/login`、`/api/profile`、`/api/password`、`/api/revoke`、`/api/logout`。`POST /api/sync` 提交 `{since, bills}`，返回 `{accepted, changes, cursor, more}`，字段约束见[账户与账单存储](storage.md#5-web-账户与同步存储)。网页带上 `X-ApiVault: 1`，写请求使用同源 JSON，已登录操作另附 `X-Account-Id` 与服务端会话核对。Web 登录不参与 C 的接单判断、D 的签票或链上授权。
+
 **一次调用的状态。** `RESERVED` 为已占额，`AWAITING_SIGNATURE` 为拒签待补，均返回 `digest:null`。正常签票或补签后为 `CONFIRMED`，带摘要。清退时把仍未签认的记录改为 `EXPIRED`。已确认记录留作历史核账，能否兑付仍由链上阶段判定。
 
 **幂等与恢复。** 同编号同参数再次预留时返回原有请求的当前状态，不增加占用。预留被最终拒绝时，原编号重试或查询仍返回原业务错误。改参数须换新编号。已登记的相同确认返回原登记结果，不能因水位已推进而重复计算。换字段或换票返回 `CONFLICT`。已确认请求不能经拒签通知回退。允许已在途的合法请求在活跃期完成补签。最后一笔拒签解决后，仅在尚未关账、无账目异常且状态仍活跃时恢复接单。

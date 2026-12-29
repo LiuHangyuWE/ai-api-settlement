@@ -7,15 +7,11 @@ import { afterLookupError, api, checkReservation, failedReservation, loadAccount
 import type { Command } from './gateway.mts'
 import type { Ledger } from './model.mts'
 import { isLedger, readEntries } from './browserState.mts'
+import { prefix } from './archive.mts'
 
-const DEMO = 'apivault.demo.v1'
-const PUBLIC = 'apivault.deployment'
-function savedManifest() {
-  try { return parseManifest(localStorage.getItem(PUBLIC) ?? '') }
+function savedManifest(key: string) {
+  try { return parseManifest(localStorage.getItem(key) ?? '') }
   catch { return null }
-}
-function historyKey(m: Manifest, epoch: string) {
-  return ['apivault.receipts', m.chainId, m.vault, m.runId, m.user, epoch].join('.')
 }
 function read<T>(key: string, fallback: () => T) {
   try {
@@ -24,13 +20,17 @@ function read<T>(key: string, fallback: () => T) {
   } catch { /* 本地缓存不可读时重新初始化 */ }
   return fallback()
 }
-function readDemo() {
-  const saved: unknown = read(DEMO, () => null)
-  return isLedger(saved) ? saved : seedDemo()
-}
-
-export function usePlatform() {
-  const [manifest, setManifest] = useState(savedManifest)
+export function usePlatform(userId: string | undefined, capture: (ledger: Ledger, reset?: boolean) => void) {
+  const scope = prefix(userId)
+  const DEMO = scope + 'demo.v1'
+  const PUBLIC = scope + 'deployment'
+  const historyKey = (m: Manifest, epoch: string) =>
+    [scope + 'receipts', m.chainId, m.vault, m.runId, m.user, epoch].join('.')
+  function readDemo() {
+    const saved: unknown = read(DEMO, () => null)
+    return isLedger(saved) ? saved : seedDemo()
+  }
+  const [manifest, setManifest] = useState(() => savedManifest(PUBLIC))
   const [demo, setDemo] = useState(readDemo)
   const [remote, setRemote] = useState<Ledger>()
   const [error, setError] = useState('')
@@ -64,6 +64,7 @@ export function usePlatform() {
         if (next.calls.some((row, i) => row !== calls[i])) save(historyKey(m, account.epoch), next.calls)
       }
       setRemote(next)
+      capture(next)
       setError('')
       setSyncedAt(Date.now())
       return true
@@ -94,7 +95,11 @@ export function usePlatform() {
   }
   useEffect(() => {
     if (manifest) void refresh()
-    else save(DEMO, demo)
+    else {
+      save(DEMO, demo)
+      // 访客可以直接体验账单，登录后未操作的初始演示样本不上传。
+      if (!userId) capture(demo)
+    }
     return () => clearTimeout(timer.current)
   }, [])
   useEffect(() => {
@@ -144,6 +149,7 @@ export function usePlatform() {
       const next = action.type === 'reset' ? seedDemo() : runDemo(demo, action)
       setDemo(next)
       save(DEMO, next)
+      capture(next, action.type === 'reset')
       notify(success)
       return true
     } catch (e) { notify(message(e), true); return false }
@@ -178,7 +184,7 @@ export function usePlatform() {
         notify(message(e) + hint, true)
         return false
       } finally {
-        await sync(manifest, next)
+        if (!await sync(manifest, next)) capture(next)
       }
       notify(command.type === 'prepare' ? '已获取关账结果' : '已更新网关回执')
       return true

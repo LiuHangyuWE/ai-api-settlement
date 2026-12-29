@@ -438,3 +438,10 @@ input:read-only { background: #f6f8fc; color: var(--text) }
 .wallet-panel .link { flex-shrink: 0 }
 .wallet-panel .error { overflow-wrap: anywhere }
 .command { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere }
+
+.startup { display: flex; align-items: center; justify-content: center; min-height: 60vh; color: var(--muted) }
+.profile-label { max-width: 12em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+@media (max-height: 810px) {
+  .nav-section, .nav-section + .nav-section { padding: 15px 0; gap: 3px }
+  nav a { height: 40px }
+}

@@ -10,7 +10,7 @@
 | Solidity | solc 0.8.30，OpenZeppelin Contracts 5.4.0 | `npm run compile` 使用 npm 中的编译器，目标 EVM Cancun |
 | 链上交互 | ethers 6.15.0 | 签名、只读查询、交易和回执 |
 | 网关 | Fastify 5.6.2，Node 24 自带 `node:sqlite` | SQLite 使用本地文件或测试内存库，无需外装数据库服务 |
-| Web 应用 | React ^19.2.3，Vite ^7.3.1，TypeScript 5.9.3 | `frontend/` 单独构建，仅监听 `127.0.0.1`。钱包模块使用根目录已有的 ethers |
+| Web 应用 | React ^19.2.3，Vite ^7.3.1，TypeScript 5.9.3 | `frontend/` 单独构建，仅监听 `127.0.0.1`。钱包和账户服务使用根目录已有的 ethers、Fastify 和 Node 内置 SQLite |
 | 模块与测试 | TypeScript 5.9.3，@types/node 24.10.1 | Node 直接运行可擦除类型的 TS，ESM 相对导入写全 `.ts`，测试使用 `node:test` |
 
 **现在可以运行**的命令如下。第一次先执行 `npm ci`，运行 Web 应用前另执行 `npm --prefix frontend ci`。合约产物写入 `.build/chain/<相对源路径>/<合约名>.json`，包含 `abi` 和 `bytecode`。演示与自动测试无需钱包插件、全局 Hardhat、公共测试网或付费 API。
@@ -23,7 +23,8 @@
 | `npm run check` | 根目录类型检查、完整合约编译和 A 到 E 的模块测试。前端单独检查 |
 | `npm run smoke` | 在回环地址的临时端口回放一笔请求，自动关闭端口 |
 | `npm run chain` | 在独立终端启动本地链。在另一终端执行 `npm run check:chain`，应读到链 ID 31337 |
-| `npm --prefix frontend run dev` | 启动面向用户的 Web 应用，默认监听 `http://127.0.0.1:5173/`，默认进入浏览器演示模式 |
+| `npm --prefix frontend run dev` | 启动 Web 应用及账户服务，监听 `http://127.0.0.1:5173/`，默认进入浏览器演示模式 |
+| `npm --prefix frontend run start` | 运行 `frontend` 的 `check` 后，在 `127.0.0.1:4174` 提供构建后的页面和账户服务，不代理 C |
 | `npm --prefix frontend run fixture` | 在 `127.0.0.1:3001` 回放固定样例，供前端验证六个 HTTP v1 接口 |
 | `npm --prefix frontend run check` | 运行前端单测、类型检查并构建静态产物到 `frontend/dist/` |
 | `npm --prefix frontend run test:chain` | 编译组合合约，使用临时链、临时账户和 C 的内存数据库，验证主钱包操作及关停网关后的提款 |
@@ -37,6 +38,8 @@ Web 应用和 E 的内部实验台可独立运行。各服务只监听 `127.0.0.
 ```mermaid
 flowchart LR
   Web["Web 应用<br/>开发 5173 · 预览 4173"] -->|"演示模式"| Demo["浏览器本地账本"]
+  Web -->|"/api"| Account["Web 账户与历史账单<br/>独立 SQLite"]
+  Site["独立站点 4174"] -->|"/api"| Account
   Web -->|"样例回放"| Fixture["样例网关 3001"]
   Web -->|"/gateway 代理"| Gate["C 网关 3001<br/>独立 SQLite"]
   Web -->|"本机部署 · 用户确认"| Wallet["浏览器测试钱包"]
@@ -47,6 +50,7 @@ flowchart LR
 ```
 
 - **体验 Web 应用**　只需启动前端。演示数据保存在当前浏览器，模拟签认、结算和退出都不会发送链上交易。
+- **验证账户同步**　同一站点用两个独立浏览器配置登录，核对「历史账单」和「登录设备」。默认账户库在 `.apivault/accounts.sqlite`。多台设备访问时按[共享站点步骤](../frontend/README.md#在多台设备上使用)部署同一个 HTTPS 入口。
 - **回放样例**　另开终端运行 `npm --prefix frontend run fixture`，按[样例步骤](../frontend/README.md#用测试替身复跑)核对六个 HTTP 接口。样例网关和 C 默认都监听 3001，同一时间只启动一个。
 - **运行内部实验**　E 通过接口取数并断言，不直接改链上存储或同伴的 SQLite。D 的两家服务商分别持有钱包及票据库。单方退出时，实验台和本地链继续运行。实验台可在 3000 提供内部状态和结果查询，Web 应用无需访问该端口。
 

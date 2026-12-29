@@ -89,7 +89,7 @@ export function Vault({ app }: { app: Connected }) {
     close: ['协同清退', `模拟向两家服务商支付剩余 ${amount(pending)} Token，并向主钱包退回 ${amount(BigInt(a.balance) - (pending ?? 0n))} Token。`],
     freeze: ['冻结金库', '冻结将停止签票和新增登记。服务商在 24 小时挑战窗口内仍可兑付已收票，到期才能提取余额。'],
     withdraw: ['提取余款', `挑战窗口已结束。模拟向主钱包退回 ${amount(a.balance)} Token，本轮即告结束。`],
-    open: ['重新开通', '新一轮独立记账。本地演示只保留当前轮次的记录，重新开通前可导出上一轮调用记录。'],
+    open: ['重新开通', '新一轮独立记账。上一轮记录仍可在历史账单中查看和导出。'],
   }
   async function confirm() {
     if (!choice) return

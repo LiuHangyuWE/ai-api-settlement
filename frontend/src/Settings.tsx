@@ -95,14 +95,14 @@ export function Settings({ app }: { app: Platform }) {
         </section>
         <section className="card section stack">
           <h2 className="row"><FlaskConical size={19}/>本地演示</h2>
-          <p className="muted">模拟两家服务商共享 100.00 Token 的预算。操作只保存在此浏览器，不发送交易。</p>
+          <p className="muted">模拟两家服务商共享 100.00 Token 的预算。进度保存在本机，登录后会同步账单。演示不发送交易。</p>
           {live ? <Button onClick={async () => { if (await connect(null)) location.hash = 'overview' }} disabled={busy}>返回演示模式</Button>
             : <Button onClick={() => setReset(true)}><RotateCcw/>重置演示数据</Button>}
         </section>
       </div>
     </div>
     {reset && <Modal title="重置演示数据" onClose={() => setReset(false)}>
-      <p>将清除当前浏览器中的模拟账本，恢复初始的两周示例记录。网关数据不受影响。</p>
+      <p>将恢复初始的两周示例记录。已归档的历史账单会保留，网关数据不受影响。</p>
       <div className="row end"><Button onClick={() => setReset(false)}>取消</Button>
         <Button kind="primary" onClick={() => { app.act({ type: 'reset' }, '演示数据已重置'); setReset(false) }}>确认重置</Button></div>
     </Modal>}
@@ -123,6 +123,9 @@ export function Guide() {
       </ol>
       <h2>查找与核对请求</h2>
       <p>点击通知中的请求可直接打开详情。在<a href="#records">调用记录</a>按服务商、状态和日期筛选，或只看待处理项。筛选结果支持导出 CSV。预留超时后先查回执，只有网关明确表示未找到原请求时才按原号重试。</p>
+      <h2>在另一台设备查看账单</h2>
+      <p>在<a href="#account">账户与同步</a>创建 Web 账户。访客账单留在本机，确认导入后才会上传副本。登录后新产生的账单自动同步，其他设备在同一站点登录即可打开<a href="#history">历史账单</a>核对。不同设备的同轮数据可能重叠，请勿相加。</p>
+      <p>同步范围只包括账户资料和账单。钱包连接、部署设置、演示进度和操作权限留在原设备。可在账户页撤销其他设备的登录。</p>
       <h2>如何核算可用额度</h2>
       <p>可用额度 = 金库余额 − 两家已登记未结金额 − 在途预留。账户停止接单或状态无法核实时显示为 “—”。概览的消费趋势按本地日期汇总已登记费用，卡片曲线显示近期账本变动。</p>
     </section>
