@@ -10,10 +10,10 @@
 | Solidity | solc 0.8.30，OpenZeppelin Contracts 5.4.0 | `npm run compile` 使用 npm 中的编译器，目标 EVM Cancun |
 | 链上交互 | ethers 6.15.0 | 签名、只读查询、交易和回执 |
 | 网关 | Fastify 5.6.2，Node 24 自带 `node:sqlite` | SQLite 使用本地文件或测试内存库，无需外装数据库服务 |
-| Web 应用 | React ^19.2.3，Vite ^7.3.1，TypeScript 5.9.3 | `frontend/` 独立安装与构建，仅监听 `127.0.0.1` |
+| Web 应用 | React ^19.2.3，Vite ^7.3.1，TypeScript 5.9.3 | `frontend/` 单独构建，仅监听 `127.0.0.1`。钱包模块使用根目录已有的 ethers |
 | 模块与测试 | TypeScript 5.9.3，@types/node 24.10.1 | Node 直接运行可擦除类型的 TS，ESM 相对导入写全 `.ts`，测试使用 `node:test` |
 
-**现在可以运行**的命令如下。第一次先执行 `npm ci`，运行 Web 应用前另执行 `npm --prefix frontend ci`。合约产物写入 `.build/chain/<相对源路径>/<合约名>.json`，包含 `abi` 和 `bytecode`。不用全局 Hardhat，不用连接钱包、测试网或付费 API。
+**现在可以运行**的命令如下。第一次先执行 `npm ci`，运行 Web 应用前另执行 `npm --prefix frontend ci`。合约产物写入 `.build/chain/<相对源路径>/<合约名>.json`，包含 `abi` 和 `bytecode`。演示与自动测试无需钱包插件、全局 Hardhat、公共测试网或付费 API。
 
 | 命令 | 核对结果 |
 |---|---|
@@ -26,6 +26,7 @@
 | `npm --prefix frontend run dev` | 启动面向用户的 Web 应用，默认监听 `http://127.0.0.1:5173/`，默认进入浏览器演示模式 |
 | `npm --prefix frontend run fixture` | 在 `127.0.0.1:3001` 回放固定样例，供前端验证六个 HTTP v1 接口 |
 | `npm --prefix frontend run check` | 运行前端单测、类型检查并构建静态产物到 `frontend/dist/` |
+| `npm --prefix frontend run test:chain` | 编译组合合约，使用临时链、临时账户和 C 的内存数据库，验证主钱包操作及关停网关后的提款 |
 
 若本机找不到原生 EDR 扩展，检查 Node 版本、CPU 架构和 npm 是否跳过可选依赖。请用独立安装的 Node 24 运行 `npm ci`，避免在电脑之间复制 `node_modules`。若 8545 已占用，先确认监听者和链 ID，不要停止未知进程。每个人使用自己的本机链、运行目录和测试钱包。
 
@@ -38,8 +39,10 @@ flowchart LR
   Web["Web 应用<br/>开发 5173 · 预览 4173"] -->|"演示模式"| Demo["浏览器本地账本"]
   Web -->|"样例回放"| Fixture["样例网关 3001"]
   Web -->|"/gateway 代理"| Gate["C 网关 3001<br/>独立 SQLite"]
+  Web -->|"本机部署 · 用户确认"| Wallet["浏览器测试钱包"]
   Lab["E 内部实验台<br/>进程内导入 D"] -->|"HTTP v1"| Gate
   Lab -->|"钱包直接发交易"| Chain["Hardhat 8545<br/>A 金库和 B 退出逻辑"]
+  Wallet -->|"核对快照和发送交易"| Chain
   Gate -->|"只读快照"| Chain
 ```
 
@@ -58,7 +61,19 @@ npm run compile
 npm run chain
 ```
 
-**终端二**　确认链 ID 为 31337，再部署并启动 C。首次运行可用下面的编号。再次部署时为两条命令换用同一个新编号，部署脚本会创建目录。
+**终端二**　确认链 ID 为 31337，再部署并启动 C。每次部署使用全新的编号。下面两种方式任选其一。
+
+要用自己的**本机测试钱包**操作页面，先将 `TEST_USER` 设置为这个账户的公开地址，格式为 `0x` 加 40 个十六进制字符。只用专门的测试账户。不要填写私钥。
+
+```sh
+npm run check:chain
+npm --prefix frontend run deploy:wallet -- web-wallet-01 "$TEST_USER"
+node gateway/main.ts web-wallet-01
+```
+
+这个 [Web 部署工具](../frontend/tools/deployWallet.mts)只连接 `127.0.0.1:8545`，为指定地址准备 100.00 测试代币和本机测试 ETH。部署人、会话和两家服务商使用节点自带的其他测试账户。部署时只写公开的 `runs/web-wallet-01/deployment.json`，不生成密钥文件。此目录只供 Web 与 C 联调，不传给 E。
+
+按 A 的标准流程生成一组全新测试身份时使用以下命令。适合核对连接或后续内部联调，生成的随机用户通常与浏览器当前账户不同。
 
 ```sh
 npm run check:chain
@@ -72,9 +87,9 @@ node gateway/main.ts web-demo-01
 npm --prefix frontend run dev
 ```
 
-在[本机控制台](http://127.0.0.1:5173/)打开「接入设置」，粘贴 `runs/web-demo-01/deployment.json` 的公开内容并连接。使用其他编号时换成对应文件。开发和预览服务器将 `/gateway` 前缀去掉后转发到 C，修改代理目标见[前端网关联调](../frontend/README.md#网关联调)。
+在[本机控制台](http://127.0.0.1:5173/)打开「接入设置」，选择 `runs/<runId>/deployment.json` 或粘贴其公开内容，核对运行编号、用户和金库后连接。开发和预览服务器将 `/gateway` 前缀去掉后转发到 C，修改代理目标见[前端网关联调](../frontend/README.md#网关联调)。
 
-刚部署时「金库管理」显示「未开通」，网关状态为 `UNAVAILABLE`，可用额度显示「—」。这时已经可以核对连接。接单前还需本轮测试主钱包在代币合约上调用 `approve` 授权金库，再在金库调用 `open` 入金并指定会话地址。刷新后，账户为 `OPEN` 才能预留。部署脚本和网页都不会替钱包执行这两笔交易。
+刚部署时「金库管理」显示「未开通」，网关状态为 `UNAVAILABLE`，可用额度显示「—」。本轮测试主钱包须先调用 `approve` 授权金库，再调用 `open` 入金并指定会话地址。可在[浏览器钱包](../frontend/README.md#使用浏览器钱包)中分别确认这两笔交易。账户同步为 `OPEN` 后才能预留。
 
 ## 3. 交接文件与入口
 
@@ -92,7 +107,7 @@ npm --prefix frontend run dev
 
 ### A 写入，C、D、E 读取
 
-- `runs/<runId>/deployment.json` 是公开的 [Manifest](../protocol/v1.ts)。格式例见 [样例的 manifest](../testing/v1.json)。记录实际链 ID、代币与金库地址、部署起始区块、用户、会话地址与两家固定服务商。`startBlock` 取本次部署所用的首个区块。C、E 对照实际链 ID、地址代码与运行编号，核对后才能接入。Web 应用连接真实网关时也只粘贴这份公开文件。
+- `runs/<runId>/deployment.json` 是公开的 [Manifest](../protocol/v1.ts)。格式例见 [样例的 manifest](../testing/v1.json)。记录实际链 ID、代币与金库地址、部署起始区块、用户、会话地址与两家固定服务商。`startBlock` 取本次部署所用的首个区块。C、E 对照实际链 ID、地址代码与运行编号，核对后才能接入。Web 应用接入时只使用这份公开文件。
 - `runs/<runId>/keys.local.json` 仅用于本轮本机测试，四个字段为 `user`、`session`、`providerA`、`providerB`，值为对应临时钱包的 0x 私钥字符串。仅 A 的部署脚本创建，E 从中构造钱包并把所需签名能力传给 D。C 与 Web 应用均不读取此文件。禁止写入日志、合并请求、证据包或版本库。
 - 部署完成时用户有 100.00 测试代币，即 10000 个最小单位，金库未入金，两商家代币余额为 0。由部署账号给发交易的本地测试地址准备测试 ETH。在自动化实验中，E 用本轮用户钱包执行 `approve` 与 `open`。A 的测试代币支持标准 ERC-20 调用及两位小数。
 - C 在 `runs/<runId>/gateway/` 持久化，D 使用 `runs/<runId>/actors/`，E 写 `runs/<runId>/evidence/`。各自只写自己的目录。Web 应用不读写 `runs/<runId>/` 下的数据库或证据目录。测试替身永不使用正式运行目录。

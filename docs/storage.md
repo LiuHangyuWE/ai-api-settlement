@@ -67,5 +67,8 @@ available     = balance - (registeredA - settledA) - (registeredB - settledB) - 
 | `apivault.demo.v1` | 浏览器演示账本和模拟时间偏移。可在「接入设置」重置 |
 | `apivault.deployment` | 连接样例网关或 C 所使用的公开部署信息。返回演示模式时移除 |
 | `apivault.receipts.<chainId>.<vault>.<runId>.<user>.<epoch>` | 当前浏览器发起或查询过的请求摘要，按部署、用户和轮次隔离。预留前先记为 `UNKNOWN`，结果不明时可按原编号查询 |
+| `apivault.sidebar`、`apivault.hideBalance` | 桌面侧栏折叠状态和概览的金额显示偏好 |
 
-浏览器不保存私钥或导入的票据签名。网关模式下的账户快照和关账准备结果只保存在页面内存中。网关不可达时隐藏旧额度，本地记录不能代替 C 的账本、D 的持票记录或 E 的运行证据。
+待确认的链上交易哈希单独写入当前标签页的 `sessionStorage`，键为 `apivault.tx.<chainId>.<vault>.<runId>.<user>`。同一标签页刷新后打开金库会继续查询，拿到成功或失败回执就移除，不会自动重发交易。调用记录的筛选、页码和请求编号可出现在网址的 `#records` 片段中。切换部署后同一链接只在当前环境内查找。
+
+网页不保存私钥或导入的票据签名。网关模式下的账户快照和关账准备结果只保存在页面内存中。刷新后须重新查询原请求，只有明确收到 `NOT_FOUND` 才能按原参数重试未决预留。网关不可达时隐藏旧额度，本地记录不能代替 C 的账本、D 的持票记录或 E 的运行证据。

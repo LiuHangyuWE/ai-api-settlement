@@ -8,10 +8,10 @@ import type { Platform } from './usePlatform.tsx'
 import { Overview } from './Overview.tsx'
 import { Invoke } from './Invoke.tsx'
 import { Records } from './Records.tsx'
-import { Settlements, Vault } from './Finance.tsx'
+import { Settlements, Vault, WalletActions } from './Finance.tsx'
 import { Guide, Settings } from './Settings.tsx'
-import { Button, CopyButton, Details, Empty, gateNames, Modal } from './ui.tsx'
-import { isPending, short, status } from './model.mts'
+import { Badge, Button, CopyButton, Details, Empty, gateNames, Info, Modal, Provider } from './ui.tsx'
+import { dateTime, isPending, requestLink, short, status } from './model.mts'
 import './style.css'
 
 const pages = {
@@ -26,12 +26,13 @@ const pages = {
 type Page = keyof typeof pages
 const keys = Object.keys(pages) as Page[]
 function route() {
-  return keys.find(key => '#' + key === location.hash) ?? 'overview'
+  const fragment = location.hash.split('?')[0]
+  return keys.find(key => '#' + key === fragment) ?? 'overview'
 }
 
 function Sidebar({ page, app, close }: { page: Page; app: Platform; close: () => void }) {
   const { ledger, live } = app
-  return <aside className="sidebar">
+  return <aside className="sidebar" id="navigation" aria-label="控制台导航">
     <div className="brand"><a href="#overview" onClick={close}><img src="/mark.svg" alt=""/>ApiVault</a>
       <button className="mobile icon-btn" aria-label="关闭导航" onClick={close}><X/></button>
     </div>
@@ -41,12 +42,14 @@ function Sidebar({ page, app, close }: { page: Page; app: Platform; close: () =>
         {(i === 0 ? keys.slice(0, 5) : keys.slice(5)).map(key => {
           const { title, icon: Icon } = pages[key]
           return <a href={'#' + key} key={key} onClick={close} aria-current={page === key ? 'page' : undefined}>
-            <Icon size={19}/>{title}</a>
+            <Icon size={19}/>{title}
+            {key === 'records' && !!ledger?.calls.some(isPending) &&
+              <span className="nav-count">{ledger.calls.filter(isPending).length}</span>}</a>
         })}
       </div>)}
     </nav>
     <a className="network" href="#settings" onClick={close}>
-      <div className="row between"><span className="row"><Blocks size={16}/>{live ? '本地网关' : '本地演示'}</span>
+      <div className="row between"><span className="row"><Blocks size={16}/>{app.manifest?.runId === 'fixture-v1' ? '样例网关' : live ? '本地网关' : '本地演示'}</span>
         <i className={ledger ? 'online' : ''}/></div>
       <div className="network-sub">{ledger ? 'Chain ID ' + ledger.manifest.chainId + ' · 第 ' + ledger.account.epoch + ' 轮' : '账户未同步'}</div>
     </a>
@@ -61,7 +64,7 @@ function Header({ page, app, toggle }: { page: Page; app: Platform; toggle: () =
   useEffect(() => { setPopup(undefined) }, [page])
   return <header>
     <div className="row">
-      <button className="icon-btn" aria-label="切换导航" onClick={toggle}><PanelLeft className="desktop"/><Menu className="mobile"/></button>
+      <button className="icon-btn" aria-label="切换导航" aria-controls="navigation" onClick={toggle}><PanelLeft className="desktop"/><Menu className="mobile"/></button>
       <a className="mobile compact-brand" href="#overview"><img src="/mark.svg" alt=""/>ApiVault</a>
       <span className="divider desktop"/>
       <div className="breadcrumb row desktop">控制台<ChevronRight size={14}/><span>{pages[page].title}</span></div>
@@ -86,14 +89,19 @@ function Header({ page, app, toggle }: { page: Page; app: Platform; toggle: () =
       <Details fields={[
         ['用户地址', <>{wallet}<CopyButton value={wallet}/></>],
         ['运行编号', ledger?.account.runId ?? '—'], ['区块高度', ledger?.account.blockNumber ?? '—'],
+        ...(live ? [['最近同步', dateTime(app.syncedAt, true)]] as [string, string][] : []),
         ['接单状态', ledger ? gateNames[ledger.account.gate] : '不可用'],
       ]}/>
       <a className="link" href="#settings" onClick={() => setPopup(undefined)}>接入设置<ChevronRight size={16}/></a>
     </Modal>}
     {popup === 'bell' && <Modal title="通知" onClose={() => setPopup(undefined)}>
-      {error && <p className="error">{error}</p>}
-      {pending.map(row => <a href="#records" key={row.id} onClick={() => setPopup(undefined)} className="row between">
-        {row.id}<span>{status(row, ledger!.account)}</span></a>)}
+      {error && <p className="error">{error}　<a className="link" href="#settings" onClick={() => setPopup(undefined)}>检查接入设置</a></p>}
+      {!!pending.length && <div className="inbox">
+        {pending.map(row => <a href={requestLink(row.id)} key={row.id} onClick={() => setPopup(undefined)} className="row">
+          <div><Provider id={row.provider}/><div className="muted">{row.id}</div></div>
+          <Badge text={status(row, ledger!.account)}/><ChevronRight size={16}/></a>)}
+        <a href="#records?pending=1" onClick={() => setPopup(undefined)} className="link">查看全部待处理请求（{pending.length}）</a>
+      </div>}
       {!error && !pending.length && <Empty>暂无待处理的请求</Empty>}
     </Modal>}
   </header>
@@ -104,10 +112,22 @@ function Content({ page, app }: { page: Page; app: Platform }) {
   if (page === 'guide') return <Guide/>
   const View = pages[page].view
   if (app.ledger) return <View app={{ ...app, ledger: app.ledger }}/>
+  if (page === 'vault' && app.error && app.manifest?.runId !== 'fixture-v1') return <>
+    <h1>金库管理</h1>
+    <Info warn>网关暂不可用，无法核实可用额度。可以通过主钱包核对链上金库、冻结或到期提款。</Info>
+    <div className="columns"><WalletActions app={app}/>
+      <section className="card stack section">
+        <h2>网关连接中断</h2><p>{app.error}</p>
+        <Button disabled={app.busy} onClick={() => app.refresh()}>重新同步</Button>
+        <a href="#settings" className="link">接入设置</a>
+      </section>
+    </div>
+  </>
   return <section className="card stack section offline">
     {app.error ? <><CircleAlert size={38}/><h2>无法核实账户状态</h2><p>{app.error}</p>
       <div className="row actions"><Button disabled={app.busy} onClick={() => app.refresh()}>重新同步</Button>
-        <Button kind="primary" onClick={() => location.hash = 'settings'}>接入设置</Button></div></>
+        <Button kind="primary" onClick={() => location.hash = 'settings'}>接入设置</Button></div>
+      {app.manifest?.runId !== 'fixture-v1' && <a href="#vault" className="link">通过钱包查看链上金库</a>}</>
       : <><RefreshCw className="spin"/>正在同步账户</>}
   </section>
 }
@@ -115,7 +135,9 @@ function Content({ page, app }: { page: Page; app: Platform }) {
 function App() {
   const app = usePlatform()
   const [page, setPage] = useState(route)
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('apivault.sidebar') === 'collapsed' } catch { return false }
+  })
   const [drawer, setDrawer] = useState(false)
   const { notice } = app
   useEffect(() => {
@@ -129,14 +151,31 @@ function App() {
     }
   }, [])
   useEffect(() => { document.title = pages[page].title + ' · ApiVault' }, [page])
+  useEffect(() => {
+    if (!drawer) return
+    const focus = document.activeElement
+    const media = matchMedia('(max-width: 900px)')
+    const close = () => setDrawer(false)
+    media.addEventListener('change', close)
+    document.querySelector<HTMLButtonElement>('.sidebar button')?.focus()
+    document.body.classList.add('drawer-open')
+    return () => {
+      media.removeEventListener('change', close)
+      document.body.classList.remove('drawer-open')
+      if (focus instanceof HTMLElement) focus.focus({ preventScroll: true })
+    }
+  }, [drawer])
   function toggle() {
     if (matchMedia('(max-width: 900px)').matches) setDrawer(!drawer)
-    else setCollapsed(!collapsed)
+    else {
+      setCollapsed(!collapsed)
+      try { localStorage.setItem('apivault.sidebar', collapsed ? 'open' : 'collapsed') } catch { /* 可在当前页面继续使用 */ }
+    }
   }
   return <div className={'app' + (drawer ? ' drawer' : '') + (collapsed ? ' collapsed' : '')}>
     {drawer && <button aria-label="收起菜单" className="scrim mobile" onClick={toggle}/>}
     <Sidebar page={page} app={app} close={() => setDrawer(false)}/>
-    <div className="workspace">
+    <div className="workspace" inert={drawer}>
       <Header page={page} app={app} toggle={toggle}/>
       <main><Content app={app} page={page}/></main>
     </div>
