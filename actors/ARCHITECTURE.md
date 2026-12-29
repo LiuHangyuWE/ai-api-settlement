@@ -1,8 +1,10 @@
 # D 模块实现说明：客户端与两家服务商
 
-本文记录 `actors/` 的实际结构与恢复规则，便于 C、E 联调及后续复核。它不是最终系统报告；正式设计报告在本组定版后统一编写。
+本文记录 `actors/` 的实际结构与恢复规则，便于 C、E 联调及后续复核。正式设计报告在本组定版后统一编写。
 
-## 1. 全项目架构
+## 1. 全项目目标架构
+
+下图展示计划中的部署关系。基线 `7117893` 已包含 B 的退出逻辑和 C 的网关。A 的 [VaultCore.sol](../chain/core/VaultCore.sol) 仍以 `CorePending` 占位，E 的 `lab/run.ts` 尚未实现。
 
 ```mermaid
 flowchart TB
@@ -79,11 +81,12 @@ flowchart TB
 | `index.ts` | 导出 `createActors`、`ActorHandle`、`ActorError`；校验依赖、装配、管理在途调用并释放 SQLite |
 | `validation.ts` | manifest/轮次/请求/签名清单/地址/uint 校验、规范化与错误类型 |
 | `crypto.ts` | EIP-712 签票/验票、摘要、两份 `Close` 签名与地址核对 |
-| `store.ts` | 三个 SQLite 的建表、部署身份核对、usage/票槽/异常记录与短事务 |
+| `store.ts` | 三个 SQLite 的建表、迁移、部署身份核对、预留参数、流水和票据事务 |
 | `orchestrator.ts` | 状态机、幂等、账户对锁、网关不确定性、恢复对账、`signClose` 核对 |
 | `locks.ts` | 进程内 requestId 与账户对锁 |
 | `test/support.ts` | 临时钱包、内存网关、临时库夹具与故障注入辅助 |
 | `test/*.test.ts` | D 的业务、完整性、清账、持久化与千次累计测试 |
+| `test/gateway-integration.ts` | 通过本机 HTTP 单独联调 C 的网关，使用注入的链快照 |
 | `test/baseline.test.ts` | 仓库原有固定样例基线；保持不动 |
 
 `createActors` 除 v1 的五个方法外，额外提供 `close(): Promise<void>`，等待在途调用后关闭三个数据库；不影响 `CreateActors`/`Actors` 类型。实验台不调用它也可以。一个 `dataDir` 约定只由一个 D 实例使用，锁是进程内锁，不提供跨进程租约。
@@ -97,7 +100,8 @@ flowchart TB
 - 不把 `epoch`、`session` 作为跨轮固定身份：清退重开可以复用同一个 `dataDir`，换新轮次/新会话密钥；旧 epoch 的记录保留，但任何公开方法只看当前 `epoch`。
 - `client.sqlite` 的 `signing_state` 主键为 `(user, epoch, provider)`；`pending_id/pending_ticket_json` 同时为空或同时有值。
 - 每个商家的 `usage_log` 以非空 `request_id` 为主键；`state` 只取 `UNSIGNED / VERIFYING / ACCEPTED`。内部另有 `stage / mode / error_code / notice_reason`。`notice_reason` 只在待发拒签通知时为 `DECLINED / TIMEOUT`。
-- 商家库的 `request_decision` 保存未进入 `usage_log` 的最终本地拒绝（当前为 `OVER_LIMIT`）及其完整请求参数；同号仍幂等，修改参数只能换号。它不进入 `history`。
+- 商家库的 `request_decision` 保存交付前的请求参数。`RESERVING` 表示预留结果未核实，`RESERVED` 表示网关已确认预留，两者都保存调用模式。新号超限记为 `OVER_LIMIT`。这些记录都不进入 `history`。
+- 商家库从修订版 2 升至 3 时保留流水和票据。旧版未查询网关就写入的超限决定标记为 `LEGACY_OVER_LIMIT`，原参数可离线重放。若旧决定或未核实的预留挡住 E 原单，须先查到 `RESERVED`，再用完整参数重放 `reserve` 并得到确认才可纠正。C 不保存用量和单价，因此不能靠网关回执修改同一预留的计价参数。
 - `anomaly_log.created_at` 和新增审计写入统一用无前导零的十进制 Unix 秒字符串。
 - 每个商家的 `ticket_slot` 以 `(user, epoch, provider)` 为主键；accepted 三元组、pending 三元组分别全空或全部有值。两张票都必须能对应到 `usage_log`。
 - 内部 `anomaly_log` 只用于异常留档，不进入 `history` 的对外流水；`history` 每条只返回用量和状态，不复制整份签名。
@@ -129,16 +133,16 @@ flowchart TB
 
 ### 4.1 `invoke`
 
-1. 校验输入、费用（`units × unitPrice`）与上限。超上限在预留前拒绝，在同一商家事务写 `request_decision` 和 `anomaly_log`，不占额、不交付、不签票；同号同参数只重放 `OVER_LIMIT`，改参数是 `CONFLICT`。
-2. 以 `requestId` 和商家对加锁。先查本地流水与请求决定：已有同号同参数时，`REFUSING` 抛 `UNVERIFIABLE`，`ANOMALY`/`EXPIRED` 抛对应终态错误，其余返回当前已有结果；这些重放不重复调用网关、签票或交付。改参数/换商家 `CONFLICT`；同商家有未决流水或 pending 则 `PAIR_PENDING`；不同商家之间不自行复制 C 的暂停策略。
-3. `gateway.reserve`。仅 `RESERVED` 才交付；预留失败不写交付流水。结果不明时 `lookup` 只作提示，必须继续用完整请求参数有界重试 `reserve`；`lookup` 的 `RESERVED/CONFIRMED` 本身不能证明参数匹配。仍不明或冲突则不交付、不签票。
+1. 校验输入并计算 `units × unitPrice`。按请求编号和账户对加锁，检查两家已有流水和决定。改商家、轮次、上限、用量或单价均报 `CONFLICT`。已有流水按状态重放，同商家其他流水未决时拒绝新单。
+2. 本地无记录且费用超限时先调用 `lookup`。只有 `NOT_FOUND` 才在一个事务内记下 `OVER_LIMIT` 与异常，不占额。查询中断时不写永久决定。若 E 已预留，D 用完整参数重放 `reserve`，由 C 核对商家与上限。即使上限相同但首次传入的用量过大，也保留原预留供有效调用继续。
+3. 正常调用在首次 `reserve` 前保存 `RESERVING`，收到确认后先记为 `RESERVED`，再核实账户。回执丢失或首次账户核实失败后，重开仍须用原参数和模式重试 `invoke`。完整参数的 `reserve` 最多尝试三次，单凭 `lookup` 不能确认参数。首次预留明确被拒时清除本次待核记录。
 4. 预留核对成功后再读取 `gateway.account`，严格核对 runId、用户、轮次、会话、阶段与接单门；冻结、关闭、轮次不符或无法核实时不写交付。门的检查在首次交付和任何新签票或重发确认之前；已登记票的 `lookup + digest` 本地收票不受此门限制。
-5. 通过后才写确定性的首次交付记录（`requestId/provider/units/unitPrice/fee/limit`）与 `usage_log`。后续恢复复用并重新计算核对这份记录，不重新交付。
+5. 通过后在同一事务内删除待核记录并写入首次交付流水 `usage_log`。后续 `recover` 只处理已交付流水，重算并核对 `requestId/provider/units/unitPrice/fee/limit`，不重新交付。
 6. `DECLINE`：首条 `INSERT` 直接写 `UNSIGNED / REFUSING / notice_reason=DECLINED`，不经过 `DELIVERED`。随后调用 `refuse({reason:"DECLINED"})`；只在收到 `AWAITING_SIGNATURE` 后返回 `UNSIGNED`。通知不明时保留原因，由 `recover` 补发。
-7. `SIGN` / `DROP_REPLY`：从当前已签进度计算 `nonce+1`、`cumulative+fee`，先持久化“签票结果未决、待通知 TIMEOUT”的意图，再由 session 签 `Voucher`；成功则验证签名与摘要，先把票写入商家 `pending_*`，再写客户端 pending 并推进进度，最后才调用 `confirm`。如果该请求此前已确认 `DECLINED`（`mode=DECLINE` 且 `stage=UNSIGNED`），补签前不把通知原因改成 `TIMEOUT`；补签再超时也保持原拒签原因，不再发原因变更通知。
-   - 正常 `SIGN` 且摘要一致：商家暂存票原子换入 accepted、usage 置 `ACCEPTED`，清掉客户端 pending，返回 `ACCEPTED`。
+7. `SIGN` 和 `DROP_REPLY` 从当前已签进度计算 `nonce+1`、`cumulative+fee`。首次签票前先写入兜底的 `TIMEOUT` 通知意图。签名成功后核验签名与摘要，先写商家暂存票，再写客户端待核票并推进进度，最后调用 `confirm`。
+   - 收到登记回执并核对摘要后，在商家事务内按暂存编号、摘要和已核验的完整票据正文更新票槽及流水。任一字段不符就回滚，保留原已收票和待核流水。成功后清除客户端待核票。
    - `DROP_REPLY` 等待真实 `confirm` 调用；若调用成功，确认前不解析或使用任何成功响应字段（包括 digest），保留旧票/新暂存，返回 `VERIFYING`。恢复只通过查询核对本地摘要。
-   - 签名超时（`TimeoutError`/等价超时）：保留 `TIMEOUT` 分类，写入待通知原因并 `refuse({reason:"TIMEOUT"})`；通知确认后本次返回 `UNSIGNED`，不在本次调用里二次签票，之后只由 `recover` 在活跃期补签一次。
+   - 签名器的 `ACTION_REJECTED` 仅在 `reason="rejected"` 时按 `DECLINED` 处理。结构化 `code="TIMEOUT"` 和原有超时类型按 `TIMEOUT` 处理。D 先保存通知原因再调用 `refuse`，确认后返回 `UNSIGNED`。补签再次失败时不改发已确认的原因。错误签名者仍报 `INTEGRITY`。
    - 确认超时、断网、`RETRY`、`CHAIN_UNAVAILABLE`：保留状态，返回 `VERIFYING`，由 `recover` 核对。
    - 确定性票面错误、摘要不符：记异常，不替换旧票，抛错；冻结/关账竞态不擅自改票。
 
@@ -189,11 +193,10 @@ ACTORS_TEST_TMP=<本机临时目录> npm test -- D
 - 1,000 次 `units=1, unitPrice=5`：1,000 条流水、票号 1000、累计 5000、一张已收票、零暂存票（2026-12-28 本机约 10.6 秒顺序执行，仅作记录，不是并发/性能承诺）；
 - 同号重复 `invoke` 在拒签通知未确认、签名 `TIMEOUT` 未确认、`ANOMALY` 与 `EXPIRED` 终态均保持对应错误；已确认 `DECLINED` 后补签超时不改发 `TIMEOUT`，后续恢复只补签和确认一次。
 
-## 6. 仍待真实联调
+## 6. C 与 D 的 HTTP 联调
 
-当前分支已合入 A、B、C 的实现代码，但本记录仍只执行 D 的 fixture 自测和仓库自动测试。需要继续补齐：
+在仓库根目录运行 `node --test actors/test/gateway-integration.ts`。该命令单独执行，依赖 C 的网关实现。测试以 Fastify 启动本机临时端口，通过共享 HTTP 客户端调用 C，使用独立的临时 SQLite 和钱包。链快照由测试注入，预留入口由测试模拟 E。用例覆盖 S1 竞争预留、S2 链下千笔累计、X1 丢回复、X3 未登记票隔离、X7 暂停与关账，以及 PR #8 的预留和签名器回归。
 
-- 与 C、E 跑 **S2、X1、X3、X7**；验证真实 HTTP 错误码、网关关账/拒签暂停、丢回复后的端到端状态；
-- 接入 A 的金库后验证实际 `settle` 差额支付、旧票与篡改票不能兑付；此前的替身测试不能代替真实链上证据。
+历史自测对应 [dbad130 的运行记录](evidence/D-self-test/README.md)。本轮结果和复跑命令见 [PR #8 复测记录](evidence/PR8/README.md)。待 A 的金库和 E 的实验台就绪后，仍需跑全链路，验证真实 `settle` 差额支付、旧票和篡改票的链上处理。
 
 已知边界：合约只验签名、累计额与水位，不能验实际用量或网关登记；D 的接口只暴露已收妥票，但系统仍依赖商家遵守“先登记再收票”。D 不修改共享协议、依赖或根配置。

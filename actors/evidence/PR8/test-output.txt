@@ -1,0 +1,69 @@
+v24.24.0 / npm 11.20.0
+
+$ npm test -- D
+✔ D 收票：确认返回前暂存票正文损坏时，事务保留旧票和未收妥流水 (185.9271ms)
+✔ D 接收 E 预留：首次调用改 limit 且超限，CONFLICT 不阻断原单 (252.2663ms)
+✔ D 接收 E 预留：首次调用改 provider 且超限，CONFLICT 不阻断原单 (186.1572ms)
+✔ D 接收 E 预留：首次调用改 units 且超限，OVER_LIMIT 不阻断原单 (179.802ms)
+✔ D 首次调用账户无法核实：重开后仍按原商家、上限、用量和单价核对 (216.0258ms)
+✔ D 首次调用预留已落账但回执持续丢失：重开后仍按原商家、上限、用量和单价核对 (201.136ms)
+✔ D 超限时查询中断：不能把未知编号判成新号，重开仍能继续 E 的预留 (160.1115ms)
+✔ D 新号超限：查询重试返回 NOT_FOUND 后才能记住拒绝，始终不占额 (157.9269ms)
+✔ D 签名器 ACTION_REJECTED 暂停两家新单，补签失败不改发已确认的 DECLINED (271.7159ms)
+✔ D 签名器 TIMEOUT 暂停两家新单，补签失败不改发已确认的 TIMEOUT (223.6005ms)
+✔ D 签名器明确拒绝后通知中断，重开先重试 DECLINED 再签票 (189.0268ms)
+✔ D 签名器的 ACTION_REJECTED pending 不视为用户拒签 (157.075ms)
+✔ D 商家库从修订版 2 升级，保留已拒绝的编号和旧票，允许新单预留 (334.8835ms)
+D 1,000 sequential invokes: 14165 ms
+✔ D 千次累计：1,000 条流水、票号 1000、累计 5000、一张已收票零暂存 (14327.0077ms)
+ℹ tests 64
+ℹ suites 0
+ℹ pass 64
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 30516.6862
+exit 0
+
+$ node --test actors/test/gateway-integration.ts
+✔ D+C HTTP（注入快照） | 新编号超限不占额 (182.2975ms)
+✔ D+C HTTP（注入快照） | 模拟 E 先预留后同号改参，重开后原单仍可登记并准备关账 (206.3071ms)
+✔ D+C HTTP（注入快照） | D 先预留后同号改参，重开后原单仍可登记并准备关账 (245.5643ms)
+✔ D+C HTTP（注入快照） | 模拟 E 已预留，错误上限的冲突回复全部丢失，重开仍能核对原单 (212.694ms)
+✔ D+C HTTP（注入快照） | X7 签名器触发 DECLINED 后两家停单，补签只登记一次 (192.5356ms)
+✔ D+C HTTP（注入快照） | X7 签名器触发 TIMEOUT 后两家停单，补签只登记一次 (174.1239ms)
+✔ D+C HTTP（注入快照） | S1 模拟 E 并发预留，只有获准方继续调用 (130.9888ms)
+✔ D+C HTTP（注入快照） | X1 登记后丢回复，重开核对摘要再收票 (197.7341ms)
+✔ D+C HTTP（注入快照） | X3 未登记票在重开后仍不可领取或签清单 (171.5825ms)
+✔ D+C HTTP（注入快照） | X7 已开始关账时补签不恢复接单 (121.6823ms)
+✔ D+C HTTP（注入快照） | S2 链下千笔累计，离线重开核对末票摘要 (16032.8873ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 18567.4828
+exit 0
+
+$ npm run check
+> tsc --noEmit
+> node tools/test.mjs
+编译完成。6 个项目源文件，solc 0.8.30+commit.73712a01.Emscripten.clang
+ℹ tests 104
+ℹ suites 0
+ℹ pass 104
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 43038.7073
+exit 0
+
+$ npm run smoke
+> node tools/smoke.ts
+仅检查 HTTP 接口和样例数据。未执行真实结算。
+{ requestId: 'v1-a-001', status: 'CONFIRMED', available: '5500' }
+exit 0
