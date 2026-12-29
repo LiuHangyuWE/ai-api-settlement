@@ -14,7 +14,6 @@ import type {
 } from "../protocol/v1.ts";
 import { uint } from "../protocol/typed.ts";
 import {
-  isSignerTimeoutError,
   issueVoucher,
   signClosePair,
   voucherDigestOf,
@@ -25,8 +24,8 @@ import { KeyedLock, pairLockKey, requestLockKey } from "./locks.ts";
 import type {
   NoticeReason,
   NewUsageRow,
-  NewRequestDecision,
   RequestDecisionRow,
+  RequestParams,
   SigningStateRow,
   UsageRow,
   UsageStage,
@@ -65,6 +64,7 @@ const NETWORK_CODES = new Set([
   "UND_ERR_CONNECT"
 ]);
 const TICKET_ERROR_CODES = new Set(["BAD_TICKET", "CONFLICT", "INVALID"]);
+const RESERVATION_REJECTIONS = new Set(["NO_BUDGET", "NOT_OPEN", "BUSY"]);
 const PENDING_TERMINAL_STAGES = new Set<UsageStage>(["TICKETED", "ANOMALY", "EXPIRED"]);
 
 type StoredTicket = {
@@ -393,15 +393,22 @@ export class Orchestrator {
       }
       return usageOf(found.row);
     }
-    if (decisions.length === 1) {
-      const found = decisions[0];
-      if (found.key !== key || !this.sameDecision(found.row, parsed)) {
-        throw new ActorError("CONFLICT", "requestId was already rejected with different parameters");
+    const previous = decisions[0];
+    let verified = false;
+    if (previous) {
+      const { row } = previous;
+      if (previous.key === key && this.sameCall(row, parsed)) {
+        if (row.outcome === "OVER_LIMIT" || row.outcome === "LEGACY_OVER_LIMIT") {
+          throw new ActorError("OVER_LIMIT", "computed fee exceeds the reserved limit");
+        }
+        if (row.mode !== parsed.mode) {
+          throw new ActorError("CONFLICT", "cannot change mode while a reservation is in progress");
+        }
+      } else if (await this.matchesPriorReservation(row, parsed)) {
+        verified = true;
+      } else {
+        throw new ActorError("CONFLICT", "requestId was already used with different parameters");
       }
-      if (found.row.outcome !== "OVER_LIMIT") {
-        throw new ActorError("INTEGRITY", "local request decision has an unknown outcome");
-      }
-      throw new ActorError("OVER_LIMIT", "computed fee exceeds the reserved limit");
     }
 
     const currentRows = this.store.listUsage(key, this.manifest.user, this.epoch);
@@ -421,35 +428,30 @@ export class Orchestrator {
       throw new ActorError("PAIR_PENDING", `provider ${key} has a pending ticket`);
     }
 
-    if (BigInt(parsed.fee) > BigInt(request.limit)) {
-      const decision: NewRequestDecision = {
-        request_id: request.requestId,
-        user: this.manifest.user,
-        epoch: this.epoch,
-        provider: request.provider,
-        limit_amount: request.limit,
-        units: parsed.units,
-        unit_price: parsed.unitPrice,
-        fee: parsed.fee
-      };
-      this.store.recordOverLimit(key, decision, {
-        limit: request.limit,
-        units: parsed.units,
-        unitPrice: parsed.unitPrice,
-        fee: parsed.fee
-      });
-      throw new ActorError("OVER_LIMIT", "computed fee exceeds the reserved limit");
+    const params: RequestParams = {
+      request_id: request.requestId,
+      user: request.user,
+      epoch: request.epoch,
+      provider: request.provider,
+      limit_amount: request.limit,
+      units: parsed.units,
+      unit_price: parsed.unitPrice,
+      fee: parsed.fee
+    };
+    if (verified) {
+      this.store.clearProvisional(previous.key, request.requestId);
+      this.store.recordRequest(key, params, { outcome: "RESERVED", mode: parsed.mode });
+    } else if (!previous) {
+      if (BigInt(parsed.fee) > BigInt(request.limit)) {
+        return this.rejectOverLimit(key, request, params);
+      }
+      // Persist before the first network call. Neither a lost reserve reply nor
+      // an unavailable account snapshot may let a retry change the delivery.
+      this.store.recordRequest(key, params, { outcome: "RESERVING", mode: parsed.mode });
     }
 
-    const reserved = await this.reserveWithRecovery(request);
-    if (reserved.status === "EXPIRED") {
-      throw new ActorError("EXPIRED", "reservation has expired before delivery");
-    }
-    if (reserved.status !== "RESERVED") {
-      throw new ActorError(
-        "CONFLICT",
-        `gateway already holds request ${request.requestId} in status ${reserved.status}`
-      );
+    if (!verified) {
+      await this.verifyReservation(key, request, previous?.row.outcome === "RESERVED");
     }
     if (!(await this.accountAllowsProgress())) {
       throw new ActorError(
@@ -468,14 +470,7 @@ export class Orchestrator {
     });
     const declining = parsed.mode === "DECLINE";
     const newRow: NewUsageRow = {
-      request_id: request.requestId,
-      user: this.manifest.user,
-      epoch: this.epoch,
-      provider: request.provider,
-      limit_amount: request.limit,
-      units: parsed.units,
-      unit_price: parsed.unitPrice,
-      fee: parsed.fee,
+      ...params,
       result_json: resultJson,
       state: declining ? "UNSIGNED" : "VERIFYING",
       stage: declining ? "REFUSING" : "DELIVERED",
@@ -483,66 +478,103 @@ export class Orchestrator {
       notice_reason: declining ? "DECLINED" : null
     };
     this.store.insertUsage(key, newRow);
-    let usage = this.requireUsage(key, request.requestId);
-
-    if (parsed.mode === "DECLINE") {
-      const outcome = await this.sendRefusal(key, request.requestId, "DECLINED");
-      if (outcome === "uncertain") {
-        throw new ActorError("UNVERIFIABLE", "refusal was not acknowledged; recover can retry it");
+    if (declining) {
+      await this.sendRefusal(key, request.requestId, "DECLINED");
+    } else {
+      const pending = await this.signOrRefuse(key, this.requireUsage(key, request.requestId));
+      if (pending !== null) {
+        await this.confirmPending(key, pending, parsed.mode === "DROP_REPLY" ? "drop" : "apply");
       }
-      usage = this.requireUsage(key, request.requestId);
-      return usageOf(usage);
     }
+    const usage = this.requireUsage(key, request.requestId);
+    if (usage.stage === "REFUSING") {
+      throw new ActorError("UNVERIFIABLE", "refusal was not acknowledged; recover can retry it");
+    }
+    return usageOf(usage);
+  }
 
-    let pending: PendingTicket;
+  private sameCall(row: RequestParams, parsed: ValidatedCall): boolean {
+    return (
+      row.user === this.manifest.user &&
+      row.epoch === this.epoch &&
+      row.provider === parsed.request.provider &&
+      row.limit_amount === parsed.request.limit &&
+      row.units === parsed.units &&
+      row.unit_price === parsed.unitPrice &&
+      row.fee === parsed.fee
+    );
+  }
+
+  private async matchesPriorReservation(row: RequestDecisionRow, call: ValidatedCall): Promise<boolean> {
+    // E may have reserved first, and every CONFLICT reply to D may have been
+    // lost. Revision 2 could also have shadowed that reservation with a refusal.
+    // C cannot distinguish units/price, so never use it to override those.
+    const { request } = call;
+    if (row.outcome === "OVER_LIMIT" || row.outcome === "RESERVED") return false;
+    if (BigInt(call.fee) > BigInt(request.limit)) return false;
+    if (row.outcome === "RESERVING" && row.provider === request.provider && row.limit_amount === request.limit) {
+      return false;
+    }
     try {
-      pending = await this.issueAndStorePending(key, usage);
+      const found = parseReceipt(await this.gateway.lookup(request.requestId), request.requestId);
+      if (found.status !== "RESERVED") return false;
+      return (await this.reserveWithRecovery(request)).status === "RESERVED";
+    } catch {
+      // Without proof of a conflicting prior reservation, keep the stored parameters.
+      return false;
+    }
+  }
+
+  private async verifyReservation(key: ProviderKey, request: Reservation, alreadyReserved: boolean): Promise<void> {
+    let reserved: Receipt;
+    try {
+      reserved = await this.reserveWithRecovery(request);
     } catch (error) {
-      if (isSignerTimeoutError(error)) {
-        const pendingNotice = this.requireUsage(key, request.requestId);
-        if (pendingNotice.stage === "REFUSING" && pendingNotice.notice_reason === "TIMEOUT") {
-          const outcome = await this.sendRefusal(key, request.requestId, "TIMEOUT");
-          if (outcome === "uncertain") {
-            throw new ActorError(
-              "UNVERIFIABLE",
-              "signer timed out and the timeout refusal was not acknowledged; recover can retry it"
-            );
-          }
-        }
-        return usageOf(this.requireUsage(key, request.requestId));
+      const code = errorCode(error);
+      // A definitive conflict can refer to E's earlier reservation. Do not
+      // let this unsuccessful attempt take ownership of its requestId.
+      if (!alreadyReserved && (code === "CONFLICT" || code === "INVALID" || RESERVATION_REJECTIONS.has(code ?? ""))) {
+        this.store.clearProvisional(key, request.requestId);
       }
       throw error;
     }
-    if (parsed.mode === "DROP_REPLY") {
-      await this.confirmPending(key, pending, "drop");
-    } else {
-      await this.confirmPending(key, pending, "apply");
+    if (reserved.status === "EXPIRED") {
+      throw new ActorError("EXPIRED", "reservation has expired before delivery");
     }
-    return usageOf(this.requireUsage(key, request.requestId));
+    if (reserved.status !== "RESERVED") {
+      throw new ActorError("CONFLICT", `gateway already holds request ${request.requestId} in status ${reserved.status}`);
+    }
+    if (!alreadyReserved) this.store.markReserved(key, request.requestId);
   }
 
-  private sameCall(row: UsageRow, parsed: ValidatedCall): boolean {
-    return (
-      row.user === this.manifest.user &&
-      row.epoch === this.epoch &&
-      row.provider === parsed.request.provider &&
-      row.limit_amount === parsed.request.limit &&
-      row.units === parsed.units &&
-      row.unit_price === parsed.unitPrice &&
-      row.fee === parsed.fee
-    );
-  }
-
-  private sameDecision(row: RequestDecisionRow, parsed: ValidatedCall): boolean {
-    return (
-      row.user === this.manifest.user &&
-      row.epoch === this.epoch &&
-      row.provider === parsed.request.provider &&
-      row.limit_amount === parsed.request.limit &&
-      row.units === parsed.units &&
-      row.unit_price === parsed.unitPrice &&
-      row.fee === parsed.fee
-    );
+  private async rejectOverLimit(
+    key: ProviderKey,
+    request: Reservation,
+    params: RequestParams
+  ): Promise<never> {
+    // Only NOT_FOUND proves this is a new id. Never reserve a new over-limit
+    // call just to check its parameters. Existing ids can be replayed safely.
+    try {
+      parseReceipt(await this.gateway.lookup(request.requestId), request.requestId);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "NOT_FOUND") {
+        this.store.recordRequest(key, params, { outcome: "OVER_LIMIT", mode: null });
+        throw new ActorError("OVER_LIMIT", "computed fee exceeds the reserved limit");
+      }
+      if (error instanceof ActorError) throw error;
+      if (!RESERVATION_REJECTIONS.has(code ?? "")) {
+        throw new ActorError("UNVERIFIABLE", "could not rule out an existing reservation");
+      }
+    }
+    // lookup omits the reservation fields. Replaying the full request lets C
+    // reject a changed limit or provider and preserves its original decision.
+    const existing = await this.reserveWithRecovery(request);
+    if (existing.status !== "RESERVED") {
+      throw new ActorError("CONFLICT", `request already has status ${existing.status}`);
+    }
+    this.store.logOverLimit(key, params);
+    throw new ActorError("OVER_LIMIT", "computed fee exceeds the reserved limit");
   }
 
   private async reserveWithRecovery(request: Reservation): Promise<Receipt> {
@@ -563,7 +595,8 @@ export class Orchestrator {
             request.requestId
           );
         } catch (lookupError) {
-          if (errorCode(lookupError) === "NOT_FOUND") continue;
+          const code = errorCode(lookupError);
+          if (code === "NOT_FOUND" || RESERVATION_REJECTIONS.has(code ?? "")) continue;
           if (isAmbiguousError(lookupError)) continue;
           throw lookupError;
         }
@@ -572,7 +605,7 @@ export class Orchestrator {
     throw lastError ?? new ActorError("UNVERIFIABLE", "reservation result could not be verified");
   }
 
-  private async issueAndStorePending(key: ProviderKey, usage: UsageRow): Promise<PendingTicket> {
+  private async signOrRefuse(key: ProviderKey, usage: UsageRow): Promise<PendingTicket | null> {
     if (usage.stage !== "DELIVERED" && usage.stage !== "UNSIGNED") {
       throw new ActorError("INTEGRITY", `usage ${usage.request_id} is not in a signable stage`);
     }
@@ -598,30 +631,21 @@ export class Orchestrator {
       nonce: nonce.toString(),
       cumulativeAmount: cumulative.toString()
     };
-    const hasAcknowledgedDecline =
-      currentUsage.mode === "DECLINE" && currentUsage.stage === "UNSIGNED";
+    const hasAcknowledgedRefusal = currentUsage.stage === "UNSIGNED";
     // Once we await the signer, a crash leaves the signature outcome unknown.
-    // Record a TIMEOUT notice before that await so recovery reports it instead
-    // of silently issuing another ticket. A DECLINE that already reached
-    // AWAITING_SIGNATURE must keep its acknowledged reason: gateways reject a
-    // later attempt to change DECLINED to TIMEOUT.
-    if (!hasAcknowledgedDecline) {
+    // Record a fallback TIMEOUT before that await. After AWAITING_SIGNATURE,
+    // retries must never change the acknowledged reason, regardless of mode.
+    if (!hasAcknowledgedRefusal) {
       this.store.setUsageStage(key, usage.request_id, "VERIFYING", "REFUSING", null, "TIMEOUT");
     }
-    let signed: { ticket: SignedVoucher; digest: string };
+    let signed: Awaited<ReturnType<typeof issueVoucher>>;
     try {
       signed = await issueVoucher(this.manifest, this.session, voucher);
     } catch (error) {
-      if (isSignerTimeoutError(error)) {
-        if (!hasAcknowledgedDecline) {
-          this.store.setUsageStage(key, usage.request_id, "UNSIGNED", "REFUSING", null, "TIMEOUT");
-        }
-        throw error;
-      }
       // A deterministic signer/verification failure did not produce a usable
       // ticket. Put the row back into its previous signable state so correcting
       // the injected signer still allows one normal recovery attempt.
-      if (!hasAcknowledgedDecline) {
+      if (!hasAcknowledgedRefusal) {
         this.store.setUsageStage(
           key,
           usage.request_id,
@@ -636,6 +660,13 @@ export class Orchestrator {
         "INTEGRITY",
         `session signer failed: ${error instanceof Error ? error.message : String(error)}`
       );
+    }
+    if ("reason" in signed) {
+      if (!hasAcknowledgedRefusal) {
+        this.store.setUsageStage(key, usage.request_id, "UNSIGNED", "REFUSING", null, signed.reason);
+        await this.sendRefusal(key, usage.request_id, signed.reason);
+      }
+      return null;
     }
     const ticketJson = JSON.stringify(signed.ticket);
     this.store.savePendingTicket(key, currentUsage.request_id, ticketJson, signed.digest);
@@ -710,7 +741,7 @@ export class Orchestrator {
       });
       throw new ActorError("INTEGRITY", "delivery evidence changed while confirming the ticket");
     }
-    this.store.acceptPendingTicket(key, pending.id, pending.digest);
+    this.store.acceptPendingTicket(key, pending.id, pending.digest, pending.ticketJson);
     const accepted = this.store.getTicketSlot(key);
     if (
       accepted === undefined ||
@@ -864,20 +895,8 @@ export class Orchestrator {
     }
     if (!(await this.accountAllowsProgress())) return usageOf(current);
 
-    let pending: PendingTicket;
-    try {
-      pending = await this.issueAndStorePending(key, current);
-    } catch (error) {
-      if (isSignerTimeoutError(error)) {
-        const pendingNotice = this.requireUsage(key, current.request_id);
-        if (pendingNotice.stage === "REFUSING" && pendingNotice.notice_reason === "TIMEOUT") {
-          await this.sendRefusal(key, current.request_id, "TIMEOUT");
-        }
-        return usageOf(this.requireUsage(key, current.request_id));
-      }
-      throw error;
-    }
-    await this.confirmPending(key, pending, "apply");
+    const pending = await this.signOrRefuse(key, current);
+    if (pending !== null) await this.confirmPending(key, pending, "apply");
     return usageOf(this.requireUsage(key, current.request_id));
   }
 

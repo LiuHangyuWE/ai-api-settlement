@@ -12,6 +12,55 @@ import {
   type ActorFixture
 } from "./support.ts";
 
+test("D 商家库从修订版 2 升级，保留已拒绝的编号和旧票，允许新单预留", async t => {
+  const fx = await createFixture();
+  t.after(() => fx.cleanup());
+  const first = fx.call("A", "45", "100");
+  await fx.actors.invoke(first);
+  const old = await fx.actors.latest(fx.provider("A"));
+  const over = fx.call("A", "5", "100", { limit: "499" });
+  await assert.rejects(fx.actors.invoke(over), { code: "OVER_LIMIT" });
+  // Model the dbad130 failure: revision 2 recorded a false OVER_LIMIT while
+  // the gateway already held a valid reservation under the very same id.
+  const shadowed = fx.call("A", "5", "100", { limit: "499" });
+  await assert.rejects(fx.actors.invoke(shadowed), { code: "OVER_LIMIT" });
+  const correct = { ...shadowed, request: {
+    ...shadowed.request, limit: "500", user: fx.manifest.user.toLowerCase(), provider: fx.provider("A").toLowerCase()
+  } };
+  await fx.gateway.reserve(correct.request);
+  await fx.actors.close();
+
+  const db = new DatabaseSync(join(fx.dataDir, "A.sqlite"));
+  try {
+    db.exec(`
+      ALTER TABLE request_decision RENAME TO new_decisions;
+      CREATE TABLE request_decision (
+        request_id TEXT NOT NULL PRIMARY KEY, user TEXT NOT NULL, epoch TEXT NOT NULL,
+        provider TEXT NOT NULL, limit_amount TEXT NOT NULL, units TEXT NOT NULL,
+        unit_price TEXT NOT NULL, fee TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('OVER_LIMIT')), created_at TEXT NOT NULL
+      );
+      INSERT INTO request_decision
+        SELECT request_id, user, epoch, provider, limit_amount, units, unit_price, fee, outcome, created_at
+        FROM new_decisions;
+      DROP TABLE new_decisions;
+      UPDATE store_meta SET value = '2' WHERE key = 'storage_revision';
+    `);
+  } finally {
+    db.close();
+  }
+
+  await fx.open(offlineGateway());
+  assert.deepEqual(await fx.actors.latest(fx.provider("A")), old);
+  await assert.rejects(fx.actors.invoke(over), { code: "OVER_LIMIT" });
+  await assert.rejects(fx.actors.invoke({ ...over, units: "4" }), { code: "CONFLICT" });
+  await assert.rejects(fx.actors.invoke(correct), { code: "CONFLICT" });
+  await fx.reopen();
+  await assert.rejects(fx.actors.invoke({ ...over, units: "4" }), { code: "CONFLICT" });
+  assert.equal((await fx.actors.invoke(correct)).state, "ACCEPTED");
+  assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.cumulativeAmount, "5000");
+});
+
 function clientRow(fx: ActorFixture, provider: string): {
   last_nonce: string;
   cumulative_amount: string;

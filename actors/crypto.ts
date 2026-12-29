@@ -1,6 +1,6 @@
 import { verifyTypedData } from "ethers";
 import type { Signer } from "ethers";
-import type { Close, Manifest, SignedVoucher, Voucher } from "../protocol/v1.ts";
+import type { Close, Manifest, Refusal, SignedVoucher, Voucher } from "../protocol/v1.ts";
 import { closeTypes, domain, voucherDigest, voucherTypes } from "../protocol/typed.ts";
 import { ActorError, normalizeDigest } from "./validation.ts";
 
@@ -11,23 +11,25 @@ export type CloseSigners = {
   B: SignerLike;
 };
 
-export function isSignerTimeoutError(error: unknown, depth = 0): boolean {
-  if (depth > 3 || typeof error !== "object" || error === null) return false;
+function signerRefusal(error: unknown, depth = 0): Refusal | null {
+  if (depth > 3 || typeof error !== "object" || error === null) return null;
   const record = error as Record<string, unknown>;
+  if (record.code === "ACTION_REJECTED") {
+    return record.reason === "rejected" ? { reason: "DECLINED" } : null;
+  }
   if (
     record.name === "TimeoutError" ||
     record.name === "AbortError" ||
+    record.code === "TIMEOUT" ||
     record.code === "ETIMEDOUT" ||
     record.code === "UND_ERR_CONNECT_TIMEOUT" ||
     record.code === "UND_ERR_HEADERS_TIMEOUT" ||
-    record.code === "UND_ERR_BODY_TIMEOUT"
+    record.code === "UND_ERR_BODY_TIMEOUT" ||
+    (typeof record.message === "string" && /timed out|timeout/i.test(record.message))
   ) {
-    return true;
+    return { reason: "TIMEOUT" };
   }
-  if (typeof record.message === "string" && /timed out|timeout/i.test(record.message)) {
-    return true;
-  }
-  return "cause" in record && isSignerTimeoutError(record.cause, depth + 1);
+  return "cause" in record ? signerRefusal(record.cause, depth + 1) : null;
 }
 
 export function voucherRecoveredAddress(manifest: Manifest, ticket: SignedVoucher): string {
@@ -55,12 +57,13 @@ export async function issueVoucher(
   manifest: Manifest,
   session: SignerLike,
   voucher: Voucher
-): Promise<{ ticket: SignedVoucher; digest: string }> {
+): Promise<{ ticket: SignedVoucher; digest: string } | Refusal> {
   let signature: string;
   try {
     signature = await session.signTypedData(domain(manifest), voucherTypes, voucher);
   } catch (error) {
-    if (isSignerTimeoutError(error)) throw error;
+    const refusal = signerRefusal(error);
+    if (refusal !== null) return refusal;
     throw new ActorError(
       "INTEGRITY",
       `session signer failed: ${error instanceof Error ? error.message : String(error)}`

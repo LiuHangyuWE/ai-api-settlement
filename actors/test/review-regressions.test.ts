@@ -856,8 +856,10 @@ test("D 边界：OVER_LIMIT 记住原参数，同号重开仍幂等，改参数�
         (error: unknown) => error instanceof ActorError && error.code === "OVER_LIMIT"
       );
     }
-    assert.deepEqual(traced.trace.events, []);
-    for (const count of Object.values(traced.trace.attempts)) assert.equal(count, 0);
+    // Only the first over-limit invocation checks whether E already reserved the id.
+    assert.deepEqual(traced.trace.events, ["lookup"]);
+    assert.equal(traced.trace.attempts.reserve, 0);
+    traced.trace.events.length = 0;
     assert.deepEqual(stats, { attempts: 0, successes: 0, failures: 0 });
     assert.deepEqual(await fx.actors.history(fx.provider("A")), []);
     assert.equal(await fx.actors.latest(fx.provider("A")), null);
@@ -1154,7 +1156,7 @@ test("D 存储迁移：旧 v1 库补 NOT NULL、通知原因、限额证据并�
             .prepare("SELECT value FROM store_meta WHERE key = 'storage_revision'")
             .get() as { value: string }
         ).value,
-        "2"
+        "3"
       );
       const delivered = db
         .prepare("SELECT result_json, notice_reason FROM usage_log WHERE request_id = ?")

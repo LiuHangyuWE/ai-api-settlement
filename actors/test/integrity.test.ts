@@ -91,6 +91,49 @@ test("D 存票：篡改暂存票金额后重开必须报完整性错误，不能
   }
 });
 
+test("D 收票：确认返回前暂存票正文损坏时，事务保留旧票和未收妥流水", async () => {
+  const fx = await createFixture();
+  try {
+    const first = fx.call("A", "45", "100");
+    const second = fx.call("A", "5", "100");
+    await fx.actors.invoke(first);
+    const old = await fx.actors.latest(fx.provider("A"));
+    assert.equal(old?.voucher.cumulativeAmount, "4500");
+
+    const db = new DatabaseSync(join(fx.dataDir, "A.sqlite"));
+    try {
+      let original = "";
+      await fx.reopen(wrapGateway(fx.gateway, {
+        confirm: async (id, input) => {
+          const receipt = await fx.gateway.confirm(id, input);
+          original = JSON.stringify(input.ticket);
+          const changed = db.prepare("UPDATE ticket_slot SET pending_ticket_json = '{}' WHERE pending_id = ?").run(id);
+          assert.equal(changed.changes, 1);
+          return receipt;
+        }
+      }));
+      await assert.rejects(fx.actors.invoke(second), { code: "INTEGRITY" });
+      assert.equal(fx.gateway.receiptOf(second.request.requestId)?.status, "CONFIRMED");
+      assert.deepEqual(await fx.actors.latest(fx.provider("A")), old);
+      assert.deepEqual((await fx.actors.history(fx.provider("A"))).map(row => row.state), ["ACCEPTED", "VERIFYING"]);
+      assert.deepEqual({ ...db.prepare("SELECT accepted_id, pending_id FROM ticket_slot").get() }, {
+        accepted_id: first.request.requestId,
+        pending_id: second.request.requestId
+      });
+
+      // Restore just the injected fault. The registered ticket can be collected without confirming twice.
+      db.prepare("UPDATE ticket_slot SET pending_ticket_json = ? WHERE pending_id = ?").run(original, second.request.requestId);
+      assert.equal((await fx.actors.recover(second.request.requestId)).state, "ACCEPTED");
+      assert.equal((await fx.actors.latest(fx.provider("A")))?.voucher.cumulativeAmount, "5000");
+      assert.equal(fx.gateway.calls.confirm, 2);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await fx.cleanup();
+  }
+});
+
 test("D 验签：session signer 与 manifest.session 不符时拒绝签票，不向网关确认", async () => {
   const fx = await createFixture();
   try {

@@ -28,7 +28,7 @@ export interface SigningStateRow {
   pending_ticket_json: string | null;
 }
 
-export interface UsageRow {
+export interface RequestParams {
   request_id: string;
   user: string;
   epoch: string;
@@ -37,6 +37,9 @@ export interface UsageRow {
   units: string;
   unit_price: string;
   fee: string;
+}
+
+export interface UsageRow extends RequestParams {
   result_json: string;
   state: UsageState;
   stage: UsageStage;
@@ -62,22 +65,14 @@ export type NewUsageRow = Omit<UsageRow, "error_code" | "notice_reason"> & {
   notice_reason?: NoticeReason | null;
 };
 
-export interface RequestDecisionRow {
-  request_id: string;
-  user: string;
-  epoch: string;
-  provider: string;
-  limit_amount: string;
-  units: string;
-  unit_price: string;
-  fee: string;
-  outcome: "OVER_LIMIT";
-  created_at: string;
-}
+type RequestDecision =
+  | { outcome: "OVER_LIMIT"; mode: null }
+  | { outcome: "RESERVING" | "RESERVED"; mode: CallMode };
+export type RequestDecisionRow = RequestParams & { created_at: string } & (
+  RequestDecision | { outcome: "LEGACY_OVER_LIMIT"; mode: null }
+);
 
-export type NewRequestDecision = Omit<RequestDecisionRow, "outcome" | "created_at">;
-
-export const PROVIDER_STORAGE_REVISION = 2;
+export const PROVIDER_STORAGE_REVISION = 3;
 
 const CLIENT_SCHEMA = `
 CREATE TABLE deployment (
@@ -172,6 +167,9 @@ CREATE TABLE anomaly_log (
   detail_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+`;
+
+const REQUEST_SCHEMA = `
 CREATE TABLE request_decision (
   request_id TEXT NOT NULL PRIMARY KEY,
   user TEXT NOT NULL,
@@ -181,10 +179,12 @@ CREATE TABLE request_decision (
   units TEXT NOT NULL,
   unit_price TEXT NOT NULL,
   fee TEXT NOT NULL,
-  outcome TEXT NOT NULL CHECK (outcome IN ('OVER_LIMIT')),
-  created_at TEXT NOT NULL
+  outcome TEXT NOT NULL CHECK (outcome IN ('OVER_LIMIT', 'LEGACY_OVER_LIMIT', 'RESERVING', 'RESERVED')),
+  created_at TEXT NOT NULL,
+  mode TEXT CHECK (mode IN ('SIGN', 'DECLINE', 'DROP_REPLY')),
+  CHECK ((outcome IN ('RESERVING', 'RESERVED')) = (mode IS NOT NULL))
 );
-CREATE TABLE store_meta (
+CREATE TABLE IF NOT EXISTS store_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
@@ -279,6 +279,25 @@ function tableColumns(db: DatabaseSync, table: string): Array<{ name: string; no
   }>;
 }
 
+// Called inside the same transaction as creation or migration. Revision 2
+// allowed only OVER_LIMIT, so widen its CHECK without losing existing decisions.
+function installRequestSchema(db: DatabaseSync): void {
+  const upgrading = tableNames(db).includes("request_decision");
+  if (upgrading) db.exec("ALTER TABLE request_decision RENAME TO request_decision_v2");
+  db.exec(REQUEST_SCHEMA);
+  if (upgrading) {
+    // Revision 2 never checked for E's reservation before recording OVER_LIMIT.
+    const columns = "request_id, user, epoch, provider, limit_amount, units, unit_price, fee, created_at";
+    db.exec(`INSERT INTO request_decision (${columns}, outcome)
+             SELECT ${columns}, 'LEGACY_OVER_LIMIT' FROM request_decision_v2`);
+    db.exec("DROP TABLE request_decision_v2");
+  }
+  db.prepare(
+    `INSERT INTO store_meta (key, value) VALUES ('storage_revision', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(String(PROVIDER_STORAGE_REVISION));
+}
+
 function migrateLegacyProviderDatabase(db: DatabaseSync): void {
   const before = tableColumns(db, "usage_log");
   if (before.some((column) => column.name === "request_id" && Number(column.notnull) !== 1)) {
@@ -344,28 +363,7 @@ function migrateLegacyProviderDatabase(db: DatabaseSync): void {
         updateTimestamp.run(normalizeStoredTimestamp(row.created_at, "anomaly_log.created_at"), row.id);
       }
 
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS request_decision (
-          request_id TEXT NOT NULL PRIMARY KEY,
-          user TEXT NOT NULL,
-          epoch TEXT NOT NULL,
-          provider TEXT NOT NULL,
-          limit_amount TEXT NOT NULL,
-          units TEXT NOT NULL,
-          unit_price TEXT NOT NULL,
-          fee TEXT NOT NULL,
-          outcome TEXT NOT NULL CHECK (outcome IN ('OVER_LIMIT')),
-          created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS store_meta (
-          key TEXT PRIMARY KEY,
-          value TEXT NOT NULL
-        );
-      `);
-      db.prepare(
-        `INSERT INTO store_meta (key, value) VALUES ('storage_revision', ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-      ).run(String(PROVIDER_STORAGE_REVISION));
+      installRequestSchema(db);
 
       const violations = db.prepare("PRAGMA foreign_key_check").all();
       if (violations.length !== 0) {
@@ -390,7 +388,7 @@ function verifyProviderStorageRevision(db: DatabaseSync, label: string): void {
     migrateLegacyProviderDatabase(db);
     return;
   }
-  if (row.value !== String(PROVIDER_STORAGE_REVISION)) {
+  if (row.value !== "2" && row.value !== String(PROVIDER_STORAGE_REVISION)) {
     throw new ActorError("INTEGRITY", `${label} has an unsupported local storage revision`);
   }
   if (!tables.has("request_decision")) {
@@ -401,6 +399,7 @@ function verifyProviderStorageRevision(db: DatabaseSync, label: string): void {
   if (requestId === undefined || Number(requestId.notnull) !== 1) {
     throw new ActorError("INTEGRITY", `${label} usage_log.request_id is not NOT NULL`);
   }
+  if (row.value === "2") transaction(db, () => installRequestSchema(db));
 }
 
 function verifyDeployment(
@@ -478,9 +477,7 @@ function initProviderDatabase(db: DatabaseSync, manifest: Manifest, key: Provide
         manifest.providerA,
         manifest.providerB
       );
-      db.prepare(
-        "INSERT INTO store_meta (key, value) VALUES ('storage_revision', ?)"
-      ).run(String(PROVIDER_STORAGE_REVISION));
+      installRequestSchema(db);
     });
     return;
   }
@@ -621,15 +618,32 @@ export class ActorStore {
       .all(user, epoch, providerAddress(this.manifest, key)) as unknown as UsageRow[];
   }
 
+  markReserved(key: ProviderKey, requestId: string): void {
+    const result = this.providerDb(key)
+      .prepare("UPDATE request_decision SET outcome = 'RESERVED' WHERE request_id = ? AND outcome = 'RESERVING'")
+      .run(requestId);
+    if (result.changes !== 1) throw new ActorError("INTEGRITY", "reservation parameters are missing");
+  }
+
+  clearProvisional(key: ProviderKey, requestId: string): void {
+    const removed = this.providerDb(key)
+      .prepare("DELETE FROM request_decision WHERE request_id = ? AND outcome IN ('RESERVING', 'RESERVED', 'LEGACY_OVER_LIMIT')")
+      .run(requestId);
+    if (removed.changes !== 1) {
+      throw new ActorError("INTEGRITY", "reservation parameters are missing");
+    }
+  }
+
   insertUsage(key: ProviderKey, row: NewUsageRow): void {
-    this.providerDb(key)
-      .prepare(
+    const db = this.providerDb(key);
+    transaction(db, () => {
+      this.clearProvisional(key, row.request_id);
+      db.prepare(
         `INSERT INTO usage_log
           (request_id, user, epoch, provider, limit_amount, units, unit_price, fee,
            result_json, state, stage, mode, error_code, notice_reason)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
+      ).run(
         row.request_id,
         row.user,
         row.epoch,
@@ -645,6 +659,7 @@ export class ActorStore {
         row.error_code ?? null,
         row.notice_reason ?? null
       );
+    });
   }
 
   setUsageStage(
@@ -713,7 +728,7 @@ export class ActorStore {
     });
   }
 
-  acceptPendingTicket(key: ProviderKey, requestId: string, digest: string): void {
+  acceptPendingTicket(key: ProviderKey, requestId: string, digest: string, ticketJson: string): void {
     const db = this.providerDb(key);
     transaction(db, () => {
       const usage = this.getUsage(key, requestId);
@@ -727,17 +742,17 @@ export class ActorStore {
         usage.state === "ACCEPTED" &&
         usage.stage === "ACCEPTED" &&
         slot.accepted_id === requestId &&
-        slot.accepted_digest === digest
+        slot.accepted_digest === digest &&
+        slot.accepted_ticket_json === ticketJson
       ) {
         return;
-      }
-      if (slot.pending_id !== requestId || slot.pending_digest !== digest) {
-        throw new ActorError("INTEGRITY", "confirmed ticket does not match the stored pending ticket");
       }
       if (usage.stage !== "TICKETED") {
         throw new ActorError("INTEGRITY", `usage ${requestId} is not waiting for confirmation`);
       }
-      db.prepare(
+      // Compare the exact body verified before the network call as well as the
+      // id and digest. A mismatch must leave both the old ticket and usage intact.
+      const replaced = db.prepare(
         `UPDATE ticket_slot
          SET accepted_id = pending_id,
              accepted_ticket_json = pending_ticket_json,
@@ -746,14 +761,18 @@ export class ActorStore {
              pending_ticket_json = NULL,
              pending_digest = NULL
          WHERE user = ? AND epoch = ? AND provider = ?
-           AND pending_id = ? AND pending_digest = ?`
+           AND pending_id = ? AND pending_digest = ? AND pending_ticket_json = ?`
       ).run(
         this.manifest.user,
         this.epoch,
         usage.provider,
         requestId,
-        digest
+        digest,
+        ticketJson
       );
+      if (replaced.changes !== 1) {
+        throw new ActorError("INTEGRITY", "confirmed ticket does not match the stored pending ticket");
+      }
       db.prepare(
         `UPDATE usage_log
          SET state = 'ACCEPTED', stage = 'ACCEPTED', error_code = NULL, notice_reason = NULL
@@ -762,17 +781,13 @@ export class ActorStore {
     });
   }
 
-  recordOverLimit(
-    key: ProviderKey,
-    row: NewRequestDecision,
-    detail: unknown
-  ): void {
+  recordRequest(key: ProviderKey, row: RequestParams, decision: RequestDecision): void {
     const db = this.providerDb(key);
     transaction(db, () => {
       db.prepare(
         `INSERT INTO request_decision
-          (request_id, user, epoch, provider, limit_amount, units, unit_price, fee, outcome, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OVER_LIMIT', ?)`
+          (request_id, user, epoch, provider, limit_amount, units, unit_price, fee, outcome, created_at, mode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         row.request_id,
         row.user,
@@ -782,17 +797,17 @@ export class ActorStore {
         row.units,
         row.unit_price,
         row.fee,
-        unixSeconds()
+        decision.outcome,
+        unixSeconds(),
+        decision.mode
       );
-      db.prepare(
-        `INSERT INTO anomaly_log (request_id, provider, code, detail_json, created_at)
-         VALUES (?, ?, 'OVER_LIMIT', ?, ?)`
-      ).run(
-        row.request_id,
-        providerAddress(this.manifest, key),
-        JSON.stringify(detail ?? null),
-        unixSeconds()
-      );
+      if (decision.outcome === "OVER_LIMIT") this.logOverLimit(key, row);
+    });
+  }
+
+  logOverLimit(key: ProviderKey, row: RequestParams): void {
+    this.recordAnomaly(key, row.request_id, "OVER_LIMIT", {
+      limit: row.limit_amount, units: row.units, unitPrice: row.unit_price, fee: row.fee
     });
   }
 
