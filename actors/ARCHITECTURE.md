@@ -4,7 +4,7 @@
 
 ## 1. 全项目目标架构
 
-下图展示计划中的部署关系。基线 `7117893` 已包含 B 的退出逻辑和 C 的网关。A 的 [VaultCore.sol](../chain/core/VaultCore.sol) 仍以 `CorePending` 占位，E 的 `lab/run.ts` 尚未实现。
+下图展示计划中的部署关系。上游基线 `a2de6e7` 已包含 A 的 [VaultCore.sol](../chain/core/VaultCore.sol)、B 的退出逻辑和 C 的网关。D 的本地链联调用独立测试脚本编排，E 的 `lab/run.ts` 尚未合入该基线。
 
 ```mermaid
 flowchart TB
@@ -112,7 +112,8 @@ flowchart TB
 | 内部 `stage` | 对外 `state` | 含义 | 自动后续 |
 |---|---|---|---|
 | `DELIVERED` | `VERIFYING` | 非拒签请求预留成功、首次 usage 已提交，尚无票 | 仅 `recover` 在活跃期续签；旧的 `DECLINE` 残留先补拒签通知 |
-| `REFUSING` | `UNSIGNED` | 拒签或签票超时结果未决，`notice_reason` 持久化原因，`refuse` 尚未确认 | `recover` 幂等补发对应原因的通知，确认前不签票 |
+| `REFUSING` | `VERIFYING` | 正在等待签名，预写 `TIMEOUT` 供中断后恢复 | 正常等待期间允许另一家接单。中断后由 `recover` 核对并补报 |
+| `REFUSING` | `UNSIGNED` | 已拒签或超时，`notice_reason` 持久化原因，`refuse` 尚未确认 | D 暂停两家新单，`recover` 幂等补发对应原因的通知，确认前不签票 |
 | `UNSIGNED` | `UNSIGNED` | 已确认拒签，无票 | `recover` 在链上活跃期补签 |
 | `TICKETED` | `VERIFYING` | 已签并暂存，尚未收妥；含丢回复、重试、确认未决 | `recover` 查询并按需原样重发 |
 | `ACCEPTED` | `ACCEPTED` | 摘要一致的登记已收妥，本地票已替换 | 终态，可继续下一单/签清单 |
@@ -127,13 +128,13 @@ flowchart TB
 2. 每个 `requestId` 只交付一次，同一商家库只有一条 `usage_log`，同时不会出现在另一家库。重复同号同参数按持久状态重放：普通状态返回已有 `Usage`，`REFUSING` 持续报 `UNVERIFIABLE`，`ANOMALY`/`EXPIRED` 保持对应终态错误且不访问网关、不签票、不登记；改参数或换商家是 `CONFLICT`。
 3. 只有本地重新计算 `voucherDigest`、确认回执摘要、票面签名、用户/商家/轮次、nonce 与累计增量、用量/单价重算费用和首次交付记录全部一致，才把暂存票换入 `accepted`。旧票在新票确认前一直保留。`DROP_REPLY` 的成功响应正文不参与判定，只由恢复查询核对。
 4. `history` 只列当前轮的逐笔流水，顺序为首次交付顺序，不把历史票数组当流水。
-5. `signClose` 要求当前轮两家所有 usage 都是 `ACCEPTED`、无 pending 票或 pending 签认、清单总额严格等于各自最后已收票累计额（无消费为 0）；否则不签任何一家。该检查纯本地，不访问网关。
+5. `signClose` 要求当前轮两家均无未决预留或暂存票，所有流水都已收妥，清单累计与各自末票一致。任一条件不满足，两家都不签名。该检查纯本地，不访问网关。
 
 ## 4. 关键流程
 
 ### 4.1 `invoke`
 
-1. 校验输入并计算 `units × unitPrice`。按请求编号和账户对加锁，检查两家已有流水和决定。改商家、轮次、上限、用量或单价均报 `CONFLICT`。已有流水按状态重放，同商家其他流水未决时拒绝新单。
+1. 校验输入并计算 `units × unitPrice`。按请求编号和账户对加锁，检查两家已有流水和决定。改商家、轮次、上限、用量或单价均报 `CONFLICT`。已有流水按状态重放，同商家其他流水未决时拒绝新单。若另一家有待确认的拒签或超时通知，即使 C 仍为 `OPEN`，D 也只允许重放已有编号。对本地未核实的编号先查 C，包含 E 直接预留的入口。自动重试也会检查此限制。C 收到通知后由其接单状态控制新单。
 2. 本地无记录且费用超限时先调用 `lookup`。只有 `NOT_FOUND` 才在一个事务内记下 `OVER_LIMIT` 与异常，不占额。查询中断时不写永久决定。若 E 已预留，D 用完整参数重放 `reserve`，由 C 核对商家与上限。即使上限相同但首次传入的用量过大，也保留原预留供有效调用继续。
 3. 正常调用在首次 `reserve` 前保存 `RESERVING`，收到确认后先记为 `RESERVED`，再核实账户。回执丢失或首次账户核实失败后，重开仍须用原参数和模式重试 `invoke`。完整参数的 `reserve` 最多尝试三次，单凭 `lookup` 不能确认参数。首次预留明确被拒时清除本次待核记录。
 4. 预留核对成功后再读取 `gateway.account`，严格核对 runId、用户、轮次、会话、阶段与接单门；冻结、关闭、轮次不符或无法核实时不写交付。门的检查在首次交付和任何新签票或重发确认之前；已登记票的 `lookup + digest` 本地收票不受此门限制。
@@ -160,7 +161,9 @@ flowchart TB
 
 ### 4.3 `signClose`
 
-只做本地核对和签名：校验清单身份、轮次、A/B 顺序与金额；两家当前轮不得有非 `ACCEPTED` 流水、pending 票或客户端 pending；两家清单总额分别与本地最后 accepted 票累计额相等，未消费方必须为 0。全部通过后两家商家签同一个 `Close` 并核验恢复地址；任一家验签失败整体抛错，不返回单签。不调用网关、不发交易。
+先校验清单身份、轮次、A/B 顺序与金额。持有两家锁时，复用本地对账查出的未决流水，检查商家与客户端暂存票，并检查当前用户、轮次和商家的 `request_decision`。即使尚未交付，`RESERVING` 或 `RESERVED` 也会阻止签名。原参数重试完成交付后转由流水约束。交付前完整重放已核实的终态会清除临时记录，超限决定和旧轮预留不阻止当前轮签名。
+
+两家清单总额分别与本地最后已收票累计额相等，未消费方必须为 0。全部通过后两家商家签同一个 `Close` 并核验恢复地址。任一家验签失败整体抛错，不返回单签。不调用网关、不发交易。
 
 ### 4.4 崩溃与并发
 
@@ -197,6 +200,10 @@ ACTORS_TEST_TMP=<本机临时目录> npm test -- D
 
 在仓库根目录运行 `node --test actors/test/gateway-integration.ts`。该命令单独执行，依赖 C 的网关实现。测试以 Fastify 启动本机临时端口，通过共享 HTTP 客户端调用 C，使用独立的临时 SQLite 和钱包。链快照由测试注入，预留入口由测试模拟 E。用例覆盖 S1 竞争预留、S2 链下千笔累计、X1 丢回复、X3 未登记票隔离、X7 暂停与关账，以及 PR #8 的预留和签名器回归。
 
-历史自测对应 [dbad130 的运行记录](evidence/D-self-test/README.md)。本轮结果和复跑命令见 [PR #8 复测记录](evidence/PR8/README.md)。待 A 的金库和 E 的实验台就绪后，仍需跑全链路，验证真实 `settle` 差额支付、旧票和篡改票的链上处理。
+PR #9 增加两种未决预留的关账回归，以及拒签、超时和仅丢通知回复时的跨商家停单回归。历史记录见 [dbad130 自测](evidence/D-self-test/README.md) 和 [PR #8 复测](evidence/PR8/README.md)。
+
+## 7. A、B、C、D 本地链联调
+
+在根目录先执行 `npm run compile`，再执行 `node --test actors/test/chain-integration.ts`。每例独立部署 TestToken 和 ApiVault，C 通过 RPC 获取真实快照，D 通过 HTTP 调用 C。测试核对代币余额、链上回执、失败交易的回滚原因和网关账本。具体场景、故障注入和 E 尚待验证的部分见 [PR #9 复测记录](evidence/PR9/README.md)。
 
 已知边界：合约只验签名、累计额与水位，不能验实际用量或网关登记；D 的接口只暴露已收妥票，但系统仍依赖商家遵守“先登记再收票”。D 不修改共享协议、依赖或根配置。
