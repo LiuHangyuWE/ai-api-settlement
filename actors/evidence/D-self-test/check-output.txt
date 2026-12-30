@@ -1,0 +1,238 @@
+
+> ai-api-settlement@0.1.0 check
+> npm run types && npm test
+
+
+> ai-api-settlement@0.1.0 types
+> tsc --noEmit
+
+
+> ai-api-settlement@0.1.0 test
+> node tools/test.mjs
+
+编译完成。6 个项目源文件，solc 0.8.30+commit.73712a01.Emscripten.clang
+✔ D 接口基线 | 三张消费票、两份关账签名和丢回复核对 (33.6632ms)
+✔ D 清账：A 收 5000、B 收 1500，两商家签同一份 Close，未消费方核对 0 也签 (293.0922ms)
+✔ D 清账：丢失确认回复时本地仍是 4500，须先 recover 后才能签 5000 的清单 (129.36ms)
+✔ D 清账：拒签后补签成功的 4500 可列入清单，原 UNSIGNED 不再阻挡 (110.4527ms)
+✔ D 清账：UNSIGNED、金额不符、错误轮次或商家顺序都拒绝，之后正确清单仍可签 (226.5486ms)
+✔ D 清账：任一商家签名者不对应 manifest 地址时整体失败，不返回单份签名 (145.1559ms)
+✔ D 签票：EIP-712 绑定会话与域，发给网关的票与 latest 收妥票一致 (163.1094ms)
+✔ D 存票：篡改暂存票金额后重开必须报完整性错误，不能静默收票 (112.4414ms)
+✔ D 验签：session signer 与 manifest.session 不符时拒绝签票，不向网关确认 (109.5694ms)
+✔ D SIGN：先预留再交付，确认前 latest 为空，确认后收票 4500 (193.9854ms)
+✔ D SIGN：同一家连续累计，nonce 与累计额只按已签票递增 (112.3674ms)
+✔ D 两商家：A、B 各自从 nonce 1 累计且票夹互不覆盖 (121.521ms)
+✔ D 幂等与冲突：重复同号不重签，改参数或换商家均 CONFLICT (103.0419ms)
+✔ D 上限：实际费用超限时不预留、不交付，并留下异常记录 (118.6852ms)
+✔ D 预留失败：网关 NO_BUDGET 原样向上，不产生交付流水 (89.0336ms)
+✔ D 并发同编号：两次 invoke 同时到达，只预留、签票、确认各一次 (121.2743ms)
+✔ D 并发两商家：A、B 可同时停在 confirm，不会被全局串行锁卡住 (138.5244ms)
+✔ D DECLINE → UNSIGNED → recover：活跃期补签只收一次，票号与费用不重复 (142.7186ms)
+✔ D 拒签补签受链上阶段约束：FROZEN 时不签不登记，恢复 ACTIVE 后才补签 (99.4639ms)
+✔ D 拒签通知中断：invoke 保留 REFUSING；recover 先补发通知再补签一次 (124.1965ms)
+✔ D DROP_REPLY：恢复前仍是 4500，恢复后变 5000，且同账户对下一单被拦 (137.9053ms)
+✔ D 确认超时：未登记时 recover 原样重发同一张票，不重新交付 (126.2913ms)
+✔ D 确认已落账但回复丢失：旧票保留，recover 查摘要后换新票且不再 confirm (124.6889ms)
+✔ D 丢回复后无法核实：保留旧票与暂存票；核实后恢复 (144.8779ms)
+✔ D 摘要不符：不得替换 latest，并记录 ANOMALY 阻止自动继续 (140.8156ms)
+✔ D 冻结竞态：未登记的 pending 不再重发或新签；已 CONFIRMED 的票仍可本地收妥 (227.252ms)
+✔ D 复审1：冻结后旧 RESERVED 不触发首次交付或签票，已确认票仍可收妥 (236.0273ms)
+✔ D 复审2：不确定预留后必须用完整参数重试 reserve，lookup 不证明参数匹配 (98.3294ms)
+✔ D 复审3：签名超时保留 TIMEOUT 分类，先暂停新单，恢复只补签和登记一次 (171.9982ms)
+✔ D 复审3：TIMEOUT 通知中断后跨重开保留原因，先补通知再补签一次 (152.9818ms)
+✔ D 复审4：DECLINE 首条插入即 REFUSING，不依赖第二次更新 (139.0111ms)
+✔ D 复审4：旧 DECLINE + DELIVERED 残留必须先核对/补发拒签通知，再允许补签 (262.1847ms)
+✔ D 复审5：恢复签票前重算费用，篡改 fee 不签票不登记并保留旧票 (182.7839ms)
+✔ D 复审5：非正用量、越限费用和首次交付记录不一致都阻止恢复 (431.6162ms)
+✔ D 复审6：DROP_REPLY 丢弃成功响应正文，只在恢复查询核对本地摘要 (184.2313ms)
+✔ D 边界：OVER_LIMIT 记住原参数，同号重开仍幂等，改参数只能换号 (164.6427ms)
+✔ D 存储：usage_log.request_id 显式 NOT NULL，异常时间戳为十进制秒 (133.9782ms)
+✔ D 存储迁移：旧 v1 库补 NOT NULL、通知原因、限额证据并转换时间戳 (172.4783ms)
+✔ D 复审7：DECLINE 拒签通知未确认时，同号重复 invoke 持续 UNVERIFIABLE (121.3589ms)
+✔ D 复审7：TIMEOUT 通知未确认时，同号重复 invoke 不重签也不伪报成功 (121.0329ms)
+✔ D 复审7：ANOMALY 终态的同号重复 invoke 仍报 ANOMALY，不重试网关 (129.9088ms)
+✔ D 复审7：EXPIRED 终态的同号重复 invoke 仍报 EXPIRED，不重发确认 (128.1506ms)
+✔ D 复审8：已确认 DECLINED 的补签超时不改发 TIMEOUT 原因 (135.9307ms)
+✔ D 输入校验：非法 uint、地址、阶段或编号均在预留前拒绝 (155.0303ms)
+✔ D 离线重开：旧票保留、暂存不冒充、latest 不依赖网关 (169.8481ms)
+✔ D 部署身份：错配时拒绝打开且不清空原库，使用原 manifest 仍能恢复旧票 (114.0167ms)
+✔ D 跨轮重开：同一 dataDir 可换 session 进入 epoch 2，旧轮不占新票号 (143.244ms)
+✔ D 崩溃修复：商家暂存票已落库但客户端 pending 未落库，重开按票恢复进度 (148.1986ms)
+✔ D 崩溃修复：商家已收票但客户端 pending 未清，重开清掉残留 pending 并保留票 (151.0898ms)
+✔ D 崩溃续签：usage 已落库但尚无票，重开用正确 session 经 recover 补齐一次 (140.8062ms)
+D 1,000 sequential invokes: 10553 ms
+✔ D 千次累计：1,000 条流水、票号 1000、累计 5000、一张已收票零暂存 (10711.6697ms)
+✔ A 接口基线 | 共享票据可编码为金库 calldata (7.0756ms)
+✔ B 接口基线 | 独立部署测试账本并推进区块时间 (277.2988ms)
+✔ B 冻结 | 只冻结调用者本人的活跃账户，截止为区块时间加 86400 秒 (699.565ms)
+✔ B 双方清退 | 无差额的 A 跳过，只兑付 B 尾款并清退 (341.9142ms)
+✔ B 双方清退 | 仅 A 有尾款时跳过无差额的 B，只兑付 A 并清退 (450.4945ms)
+✔ B 双方清退 | 两家均有尾款时按 A、B 次序支付并退款，无尾款时全部跳过 (565.8284ms)
+✔ B 双方清退 | 第二次内部兑付失败时水位、余额、退款和调用计数整笔回滚 (403.5968ms)
+✔ B 清单校验 | 缺签、错签、错误域、冒充他人、错轮次、错商家顺序或水位回退均整笔回滚 (1531.3378ms)
+✔ B 支票校验 | 缺票、多票、错序及票面字段不符时整笔回滚 (1089.1342ms)
+✔ B 到期边界 | 截止前一秒失败，截止时与截止后一秒成功 (1170.5189ms)
+✔ B 提款权限 | 未冻结、提前或重复提款失败，且只影响调用者本人 (920.7347ms)
+✔ B 失败恢复 | 协同清退失败后仍可单方冻结并到期提款 (544.1077ms)
+✔ C 接口基线 | 快照替身、SQLite 整数字符串与 HTTP 错误码 (21.3397ms)
+✔ C 第一批 | 双连接 SQLite 锁冲突返回 RETRY，释放锁后同号重试成功且无永久拒绝 (156.6527ms)
+✔ C 第一批 | 重启恢复原预留与最终拒绝，部署身份错配拒启且不改动原库 (40.3396ms)
+✔ C 第一批 | schema_version 不匹配时拒绝启动且保留原库 (33.6462ms)
+✔ C 第一批 | 已有数据库缺失关键表或唯一索引时拒启，绝不重建空表导致额度丢失 (59.1869ms)
+✔ C 第一批 | 单笔正常预留、平铺账户视图与未知编号查询 (7.4565ms)
+✔ C 第一批 | S1 预留部分：双商家并发各申请 6000 仅一笔成功，余 4000 (15.7975ms)
+✔ C 第一批 | X1 预留部分：胜败方重试、改参冲突、断网重试与同号并发 (62.6178ms)
+✔ C 第一批 | 同商家在途限制 BUSY 与精确占满边界 available=0 (2.2654ms)
+✔ C 第一批 | 无效请求校验 INVALID 不改账本与多用户严格隔离 (3.2033ms)
+✔ C 第一批 | 大额 uint256 运算、旧区块不回退、断网临时故障与异常停单 (5.5767ms)
+✔ C 第一批 | 同轮重同步不覆盖本地累计、跨轮历史可查不占新轮与非开放状态 NOT_OPEN (20.6763ms)
+✔ C 第一批 | 断网后仅收到旧区块保持 UNAVAILABLE，核实最新区块后同号可重试 (2.9321ms)
+✔ C 第一批 | 同轮状态回退、会话密钥变更与冻结截止变更均拒绝覆写并停单 (8.1343ms)
+✔ C 运行入口 | 非法运行编号、部署错配、错链、无代码地址与 CLI 错参拒启 (678.1533ms)
+✔ C 运行入口 | 先开网关再入金，验证登记后、拒签中、已关账三类重启与错库拒启 (548.201ms)
+✔ C 运行入口 | 恢复前核实所有用户，过期预留清理，链断开、错链与主动刷新均正常处理 (454.853ms)
+✔ C 运行入口 | 端口被占时启动失败，既有服务不受影响，释放后可重试 (242.4713ms)
+✔ C S1 | 两家预留结果都返回后，才给胜方签票并登记实耗 (45.3963ms)
+ℹ {"mode":"fixture","accepted":"v1-a-001","rejected":"v1-b-001","code":"NO_BUDGET","available":["4000","5500"]}
+✔ C X1/X7 | 六条 HTTP 路由覆盖 400/404/409/422/503 全状态码与幂等关账 (190.7139ms)
+✔ C S3/X2 | 登记 5000 后依次同步 4500 和 5000，旧快照与重复确认都不回退 (9.5795ms)
+✔ C X7 | 两家拒签先后补签，最后一笔完成前不开放，已确认不能退回 (7.4018ms)
+✔ C X1/X7 | 拒签、关账和丢失登记回复分别重启，补签后仍停单且清单不重算 (88.7599ms)
+✔ C X7 | 冻结后不能补签，清退后过期，旧轮请求不能占用新余额 (5.4527ms)
+✔ C X8 | 水位超登记或可用为负时禁止继续登记与生成关账清单 (8.0702ms)
+✔ C 自检回归 | 链上已冻结或清退时拒签必须同步并拒绝、断网 prepareClose 不误置关账、v=00 签名拒收与乱序并发读取不误败 (42.3072ms)
+✔ C 事务 | 两表分别注入写入失败，确认回滚后可原样重试；第一批旧库平滑升级 (188.7731ms)
+✔ E 接口基线 | 临时端口回放与独立票据读取 (52.034ms)
+ℹ tests 91
+ℹ suites 0
+ℹ pass 91
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 33286.5341
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:31:9:
+   |
+31 |         _verifyExit(list, sigA, sigB, s, unpaid.length);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:33:9:
+   |
+33 |         (address providerA, address providerB) = _providers();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:34:9:
+   |
+34 |         uint256 index;
+   |         ^ (Relevant source part starts here and spans across multiple lines).
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:39:9:
+   |
+39 |         if (list.totalB > s.settledB) {
+   |         ^ (Relevant source part starts here and spans across multiple lines).
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:43:9:
+   |
+43 |         if (index != unpaid.length) revert ExitTicketCountMismatch();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:46:9:
+   |
+46 |         _closeAndRefund(msg.sender);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:51:9:
+   |
+51 |         if (s.phase != Phase.Active) revert ExitNotActive();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:53:9:
+   |
+53 |         _markFrozen(msg.sender, block.timestamp + CHALLENGE_WINDOW);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:58:9:
+   |
+58 |         if (s.phase != Phase.Frozen) revert ExitNotFrozen();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:59:9:
+   |
+59 |         if (block.timestamp < s.deadline) revert ExitNotDue();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:60:9:
+   |
+60 |         _closeAndRefund(msg.sender);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:70:9:
+   |
+70 |         if (list.providerA != providerA || list.providerB != providerB) revert ExitProviderMismatch();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:73:9:
+   |
+73 |         if (list.totalA < s.settledA || list.totalB < s.settledB) revert ExitTotalBelowSettled();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:75:9:
+   |
+75 |         bytes32 digest = _typedHash(_closeHash(list));
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:76:9:
+   |
+76 |         if (ECDSA.recover(digest, sigA) != providerA) revert ExitInvalidSignature();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:77:9:
+   |
+77 |         if (ECDSA.recover(digest, sigB) != providerB) revert ExitInvalidSignature();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:79:9:
+   |
+79 |         uint256 expected = (list.totalA > s.settledA ? 1 : 0) + (list.totalB > s.settledB ? 1 : 0);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Warning: Unreachable code.
+  --> chain/exit/VaultExit.sol:80:9:
+   |
+80 |         if (ticketCount != expected) revert ExitTicketCountMismatch();
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

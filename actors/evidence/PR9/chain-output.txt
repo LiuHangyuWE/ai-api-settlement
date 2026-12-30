@@ -1,0 +1,62 @@
+✔ BASIC | 未交付预留阻止旧清单双签，恢复后商家实收 4500 (1042.2805ms)
+ℹ {"runId":"BASIC","step":"approve","hash":"0xcb849f7d1f9dede6b07387d213dac6ba6a30a9b53ad38bce2af8ad0faba511b0","block":3,"timestamp":1798619382,"status":1,"balances":["10000","0","0","0"]}
+ℹ {"runId":"BASIC","step":"open","hash":"0x33167bde1326cc0ce43c16c69a767fe70a58760458379528cb157868edd1d5de","block":4,"timestamp":1798619383,"status":1,"balances":["0","10000","0","0"]}
+ℹ {"runId":"BASIC","step":"reserved","blockNumber":"4","balance":"10000","registeredA":"0","settledA":"0","reserved":"6000","available":"4000"}
+ℹ {"runId":"BASIC","step":"usage","usage":{"requestId":"S1-A","units":"45","unitPrice":"100","fee":"4500","state":"ACCEPTED"},"confirmation":{"requestId":"S1-A","status":"CONFIRMED","digest":"0x1fc943a100919054d3d1a04205ad79dcc6847d5c09ecf55c5114715435db299c"}}
+ℹ {"runId":"BASIC","step":"registered","blockNumber":"4","balance":"10000","registeredA":"4500","settledA":"0","reserved":"0","available":"5500"}
+ℹ {"runId":"BASIC","step":"settle-A","hash":"0xd31ba36f5ac3184e45363d3eeab8980b042345db49e79832cdde8b16f4df9535","block":5,"timestamp":1798619384,"status":1,"balances":["0","5500","4500","0"]}
+ℹ {"runId":"BASIC","step":"paid","blockNumber":"5","balance":"5500","registeredA":"4500","settledA":"4500","reserved":"0","available":"5500"}
+✔ S1 | 两家同时预留，只有获准方继续消费 (640.9431ms)
+ℹ {"runId":"S1","step":"approve","hash":"0xcb849f7d1f9dede6b07387d213dac6ba6a30a9b53ad38bce2af8ad0faba511b0","block":3,"timestamp":1798619383,"status":1,"balances":["10000","0","0","0"]}
+ℹ {"runId":"S1","step":"open","hash":"0xaff44e58bfa24d3bfbd94c25a70d6a3779d83f5aed077478a55ee1ad246f06a2","block":4,"timestamp":1798619384,"status":1,"balances":["0","10000","0","0"]}
+ℹ {"runId":"S1","step":"race","requests":["S1-A","S1-B"],"outcomes":["RESERVED","NO_BUDGET"]}
+ℹ {"runId":"S1","step":"reserved","blockNumber":"4","balance":"10000","registeredA":"0","settledA":"0","reserved":"6000","available":"4000"}
+ℹ {"runId":"S1","step":"registered","registeredA":"4500","registeredB":"0","reserved":"0","available":"5500"}
+✔ S2 | 千笔消费只兑付末票，拒绝改金额、改收款方和重复票 (45858.6978ms)
+ℹ {"runId":"S2","step":"approve","hash":"0xcb849f7d1f9dede6b07387d213dac6ba6a30a9b53ad38bce2af8ad0faba511b0","block":3,"timestamp":1798619383,"status":1,"balances":["10000","0","0","0"]}
+ℹ {"runId":"S2","step":"open","hash":"0xdc7b5e018b12876fcdf67218bb659351623a215668a4b8749aea3288ab810eb3","block":4,"timestamp":1798619384,"status":1,"balances":["0","10000","0","0"]}
+ℹ {"runId":"S2","step":"offline","count":1000,"total":"5000","nonce":"1000","slots":[{"accepted_id":"S2-1000","pending_id":null}],"digest":"0x489b39afea9ef5620e5656d1466de7490c1ec2db7c0af8a20289c7aa4b5059dc"}
+ℹ {"runId":"S2","step":"registered","blockNumber":"4","balance":"10000","registeredA":"5000","settledA":"0","reserved":"0","available":"5000"}
+ℹ {"runId":"S2","step":"amount","hash":"0xd91c3e58251ddaa4384626dfc12834077539a4cef14654a5617593371d2349cd","block":5,"timestamp":1798619429,"status":0,"balances":["0","10000","0","0"],"expectedError":"CoreInvalidSignature"}
+ℹ {"runId":"S2","step":"payee","hash":"0xff7561419101f2471394ae2ff7b4a8613aa4829cebb2fb85e50e99cd15c2bffc","block":6,"timestamp":1798619430,"status":0,"balances":["0","10000","0","0"],"expectedError":"CoreInvalidSignature"}
+ℹ {"runId":"S2","step":"settle-A","hash":"0x8a4f2929c01f4522bce572a244e37865114dde57b733a93e348c1abb8a9fdd15","block":7,"timestamp":1798619431,"status":1,"balances":["0","5000","5000","0"]}
+ℹ {"runId":"S2","step":"duplicate","hash":"0x3c0c69041d93d2783b06ea2c692d41e61d4976c08def2d7d4f5ce2a9977b2629","block":8,"timestamp":1798619432,"status":0,"balances":["0","5000","5000","0"],"expectedError":"CoreStaleVoucher"}
+ℹ {"runId":"S2","step":"paid","blockNumber":"8","balance":"5000","registeredA":"5000","settledA":"5000","reserved":"0","available":"5000"}
+✔ S3 / X1 | 旧票等待出块时登记新票，丢回复重开后只兑付差额 (1401.9171ms)
+ℹ {"runId":"S3","step":"approve","hash":"0xcb849f7d1f9dede6b07387d213dac6ba6a30a9b53ad38bce2af8ad0faba511b0","block":3,"timestamp":1798619429,"status":1,"balances":["10000","0","0","0"]}
+ℹ {"runId":"S3","step":"open","hash":"0xc2a4b55f0b0ce87f690e0ebf298b3013e03229e2d5d8a26edd42c5e6be1ce32f","block":4,"timestamp":1798619430,"status":1,"balances":["0","10000","0","0"]}
+ℹ {"runId":"S3","step":"pending","hash":"0x5be7261f302881a01eeb9e15156a95941b2e0dbcc310a30fe740956ed88965af","receipt":null,"confirmation":{"requestId":"S3-next","status":"CONFIRMED","digest":"0x9d4797739621b96fe0eca480cb83111131304b8d799e585c5146e1c1975127d8"}}
+ℹ {"runId":"S3","step":"before-mine","blockNumber":"4","balance":"10000","registeredA":"5000","settledA":"0","reserved":"0","available":"5000"}
+ℹ {"runId":"S3","step":"first","hash":"0x5be7261f302881a01eeb9e15156a95941b2e0dbcc310a30fe740956ed88965af","block":5,"timestamp":1798619431,"status":1,"balances":["0","5500","4500","0"]}
+ℹ {"runId":"S3","step":"after-mine","blockNumber":"5","balance":"5500","registeredA":"5000","settledA":"4500","reserved":"0","available":"5000"}
+ℹ {"runId":"S3","step":"difference","hash":"0xe592cb9a2a27e4239b174627dd0bc6dd2b9cfa390eb6975515d35a0aab7180e3","block":6,"timestamp":1798619432,"status":1,"balances":["0","5000","5000","0"]}
+ℹ {"runId":"S3","step":"paid","blockNumber":"6","balance":"5000","registeredA":"5000","settledA":"5000","reserved":"0","available":"5000"}
+ℹ {"runId":"S3","step":"old","hash":"0xd0ab940273b29bc00aa34ef1bc04e659668f43e4ce6e521e563d9ec3cd660750","block":7,"timestamp":1798619433,"status":0,"balances":["0","5000","5000","0"],"expectedError":"CoreStaleVoucher"}
+ℹ {"runId":"S3","step":"duplicate","hash":"0x9f6993de0a6a1b8db76c389bc384ce7b672e48addef8b1752d5516b884957985","block":8,"timestamp":1798619434,"status":0,"balances":["0","5000","5000","0"],"expectedError":"CoreStaleVoucher"}
+✔ S4A / X7 | 拒签通知中断后停单，补签并双签退出 (1086.0561ms)
+ℹ {"runId":"S4A","step":"approve","hash":"0xcb849f7d1f9dede6b07387d213dac6ba6a30a9b53ad38bce2af8ad0faba511b0","block":3,"timestamp":1798619431,"status":1,"balances":["10000","0","0","0"]}
+ℹ {"runId":"S4A","step":"open","hash":"0x01d8fb681858c408b5d0e08701dc4df57402730178fbbb683e7302b23d4df515","block":4,"timestamp":1798619432,"status":1,"balances":["0","10000","0","0"]}
+ℹ {"runId":"S4A","step":"settle-A","hash":"0x0b81e2d281b9b6a361c3d57be89f554c5f396247f210d67c5cf9bb091631c007","block":5,"timestamp":1798619433,"status":1,"balances":["0","5000","5000","0"]}
+ℹ {"runId":"S4A","step":"interrupted","id":"S4A-B","gate":"OPEN","reserved":"1500","registeredB":"0"}
+ℹ {"runId":"S4A","step":"signed","list":{"user":"0x70997970c51812dc3a010c7d01b50e0d17dc79c8","epoch":"1","providerA":"0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc","totalA":"5000","providerB":"0x90f79bf6eb2c4f870365e785982e1f101e93b906","totalB":"1500"},"digest":"0x3c0f03e0bf45e7cdac8a12e8499d1aa5b68acf4864d3f94d33f82e749c146a5a","signers":["0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC","0x90F79bf6EB2c4f870365E785982E1f101E93b906"]}
+ℹ {"runId":"S4A","step":"cooperativeExit","hash":"0xa0758338319ecc1c559b202da3534d6ae9eab3a5c6179843f2fe7a40cad1b3d4","block":6,"timestamp":1798619434,"status":1,"balances":["3500","0","5000","1500"]}
+ℹ {"runId":"S4A","step":"closed","phase":"CLOSED","balance":"0"}
+✔ S4B / X3 | 未登记票隔离，恢复后停网关、冻结、兑付和到期提款 (1630.4237ms)
+ℹ {"runId":"S4B","step":"approve","hash":"0xcb849f7d1f9dede6b07387d213dac6ba6a30a9b53ad38bce2af8ad0faba511b0","block":3,"timestamp":1798619432,"status":1,"balances":["10000","0","0","0"]}
+ℹ {"runId":"S4B","step":"open","hash":"0xbe624240125503662b734dd9f95b990c38416759e99032b75bb8bd0257f4e0c2","block":4,"timestamp":1798619433,"status":1,"balances":["0","10000","0","0"]}
+ℹ {"runId":"S4B","step":"settle-A","hash":"0x9b5cc53b1c4e9b6201a51961875bf70c65657fa5ddddc096a290346b0cf6f47e","block":5,"timestamp":1798619434,"status":1,"balances":["0","5000","5000","0"]}
+ℹ {"runId":"S4B","step":"interrupted","id":"S4B-B","gate":"OPEN","reserved":"1500","registeredB":"0"}
+ℹ {"runId":"S4B","step":"freeze","hash":"0xc5621dfcc017e62ba5716f55b472d4ff23717becb94a54548fde5e52aebbb8ef","block":6,"timestamp":1798619435,"status":1,"balances":["0","5000","5000","0"]}
+ℹ {"runId":"S4B","step":"frozen","gatewayReachable":false,"deadline":1798705835}
+ℹ {"runId":"S4B","step":"early","hash":"0x10c1cd4c4aed57e89b0a4d727ddb0ba179387719f889fd8404078df2265ea148","block":7,"timestamp":1798619436,"status":0,"balances":["0","5000","5000","0"],"expectedError":"ExitNotDue"}
+ℹ {"runId":"S4B","step":"settle-B","hash":"0x89164f31ceb890f7e95007455d02318e15474f9872005fe2ed6898cf17baab5e","block":8,"timestamp":1798619437,"status":1,"balances":["0","3500","5000","1500"]}
+ℹ {"runId":"S4B","step":"withdraw","hash":"0x8b10390bfe6592c77f430f67361704627016ea479162cd0ad84ed4807ad5d9a7","block":9,"timestamp":1798705835,"status":1,"balances":["3500","0","5000","1500"]}
+ℹ {"runId":"S4B","step":"closed","phase":"CLOSED","balance":"0"}
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 52572.3648
