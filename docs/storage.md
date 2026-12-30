@@ -57,3 +57,35 @@ available     = balance - (registeredA - settledA) - (registeredB - settledB) - 
 `ticket_json` 遵守 `SignedVoucher`。签名和票面一起保存。已收票与暂存票都能找到本商家对应的 `usage_log`。`usage_log.state` 取 `UNSIGNED / VERIFYING / ACCEPTED`。如需内部执行状态由 D 自定，不作为对外结果。客户端和商家各自提交本地事务，不能假设一次写入覆盖两个库。
 
 新请求成功交付后，先写入流水和待核票，再请求网关登记。编号与摘要相符才替换已收票，清空暂存并把流水置为 `ACCEPTED`。丢失回复保留两张票，等待核对。拒签时只有流水和预留，没有可兑付的新票。1,000 次正常调用结束后应有 1,000 条业务流水、一张已收票、零张暂存票。不要把 1,000 份完整签名复制进流水。
+
+## 4. Web 应用的浏览器存储
+
+[Web 应用](../frontend/src/usePlatform.tsx)使用当前站点的 `localStorage`。下表前五项为访客键名，登录后将其 `apivault.` 前缀替换为 `apivault.member.<账户 ID>.`，退出登录时保留各自的本机缓存。演示账本与网关记录分开保存，切换模式不会把演示记录提交给 C。
+
+| 键 | 内容 |
+|---|---|
+| `apivault.demo.v1` | 浏览器演示账本和模拟时间偏移。可在「接入设置」重置 |
+| `apivault.deployment` | 连接样例网关或 C 所使用的公开部署信息。返回演示模式时移除 |
+| `apivault.receipts.<chainId>.<vault>.<runId>.<user>.<epoch>` | 当前浏览器发起或查询过的请求摘要，按部署、用户和轮次隔离。预留前先记为 `UNKNOWN`，结果不明时可按原编号查询 |
+| `apivault.demo.series` | 重置演示后启用新的系列编号，避免相同轮次覆盖旧账单 |
+| `apivault.statements.<来源标识>` | [历史账单](../frontend/src/archive.mts)及待上传标志。按演示系列与轮次、网关部署与轮次或导入的账单 ID 分开存放。兼容旧版有效回执 |
+| `apivault.device`、`apivault.identity.changed` | 浏览器随机生成的四位设备显示码和通知其他标签页重新核实身份的随机值，均不具备登录能力 |
+| `apivault.sidebar`、`apivault.hideBalance` | 桌面侧栏折叠状态和概览的金额显示偏好 |
+
+待确认的链上交易哈希单独写入当前标签页的 `sessionStorage`，键为 `apivault.tx.<chainId>.<vault>.<runId>.<user>`。同一标签页刷新后打开金库会继续查询，拿到成功或失败回执就移除，不会自动重发交易。调用记录的筛选、页码和请求编号可出现在网址的 `#records` 片段中。切换部署后同一链接只在当前环境内查找。
+
+网页不保存私钥或导入的票据签名。网关模式下的实时额度和关账准备结果只保存在页面内存中，账单另存已知的阶段、登记和结算累计等历史数据。刷新后须重新查询原请求，只有明确收到 `NOT_FOUND` 才能按原参数重试未决预留。网关不可达时隐藏旧额度，历史账单不能代替 C 的账本、D 的持票记录或 E 的运行证据。
+
+## 5. Web 账户与同步存储
+
+[账户服务](../frontend/server/app.mts)单独使用仓库根目录的 `.apivault/accounts.sqlite`，可通过 `APIVAULT_ACCOUNT_DB` 指定其他持久化文件。它位于 `runs/` 之外，不参与实验部署。数据库、日志和备份不得提交到版本库或放入静态目录。下表中的时间均为 Unix 毫秒。
+
+| 表 | 内容与约束 |
+|---|---|
+| `users` | Web 账户 ID、唯一的小写用户名、显示名、带随机盐的 scrypt 密码哈希和创建时间。与链上用户地址分开 |
+| `sessions` | 会话 ID、所属账户、令牌摘要、设备显示名、创建与过期时间。浏览器持有 7 天有效的 `HttpOnly`、`SameSite=Strict` Cookie，限 `/api`，HTTPS 站点启用 `Secure`。改密后为当前设备重建会话并撤销其他登录 |
+| `statements` | 每个 `(user_id, id)` 存一份最新账单 JSON。`revision` 为服务端递增序号，供当前账户分页同步 |
+
+[账单格式](../frontend/src/statement.mts)只接受来源、运行编号、链 ID、金库与用户公开地址、轮次、阶段、设备、更新时间、调用明细和已知金额等指定字段。调用和演示结算明细各最多 5000 条，金额保留最小单位整数字符串。访客主动导入时沿用原账单 ID，标为 `imported: true`。每台设备独立归档，只有本机产生的账单及明确导入的副本进入上传队列。
+
+[同步服务](../frontend/server/sync.mts)在事务中校验同一账单的来源、部署、轮次、设备和导入标记。只有更新的 `updatedAt` 才替换原记录，重复或过时的上传返回已存版本。单次请求上限 4 MiB，最多 10 张，单张上限 2 MiB。客户端每次上传一张，按 `revision` 拉取变更，每页最多 25 张，账单内容合计最多 2 MiB。其他设备的账单仅在页面内存中查阅，重新打开页面从头拉取。断线时保留待同步标志，恢复连接、页面重新可见或前台定时检查时重试。

@@ -13,6 +13,7 @@ export type Entry = {
   cumulative?: string
   nonce?: string
   state: Receipt['status'] | 'VERIFYING' | 'UNKNOWN' | 'REJECTED'
+  retryAllowed?: boolean
   rejection?: string
   digest?: string | null
 }
@@ -76,6 +77,9 @@ export function metrics(a: Account) {
 export function validId(value: string) {
   return /^[a-zA-Z0-9_-]{1,64}$/.test(value)
 }
+export function requestLink(id: string) {
+  return '#records?id=' + encodeURIComponent(id)
+}
 export function newId() {
   return 'REQ-' + crypto.randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()
 }
@@ -101,6 +105,7 @@ export function settledRow(row: Entry, a: Account) {
 }
 export function status(row: Entry, a: Account) {
   if (settledRow(row, a)) return '已结算'
+  if (a.phase === 'CLOSED' && isPending(row)) return '待核对'
   if (a.phase === 'CLOSED' && row.state === 'CONFIRMED' && row.cumulative) return '已过期'
   return {
     CONFIRMED: row.cumulative ? '待结算' : '已登记', VERIFYING: '待核对', AWAITING_SIGNATURE: '待补签',

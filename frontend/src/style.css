@@ -160,7 +160,7 @@ main { padding: 28px var(--gutter) 42px; margin: auto; max-width: 1580px; displa
 .donut > div { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; color: var(--muted); font-size: 12.5px; pointer-events: none; gap: 2px }
 .donut strong { font-size: 27px; line-height: 1.3; font-weight: 655; letter-spacing: -.8px; color: var(--ink) }
 .split-legend { display: grid; gap: 11px; font-size: 13px; padding: 0 3px }
-.split-legend > div { display: grid; grid-template-columns: 1fr 30% 24%; color: var(--text); align-items: center }
+.split-legend > a { display: grid; grid-template-columns: 1fr 30% 24%; color: var(--text); align-items: center }
 .split-legend strong, .split-legend span:last-child { text-align: right; font-variant-numeric: tabular-nums }
 .split-legend strong { font-size: 14px; color: var(--ink) }
 .split-legend span:last-child { color: #758199 }
@@ -257,14 +257,7 @@ dialog::backdrop { background: #0d1d3c59; backdrop-filter: blur(3px) }
   .app.collapsed .sidebar { display: none }
 }
 @media(max-width:1320px) {
-  @font-face {
-  font-family: "Inter Variable";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
-}
-:root { --nav: 204px; --gap: 16px; --padding: 21px; --gutter: 26px }
+  :root { --nav: 204px; --gap: 16px; --padding: 21px; --gutter: 26px }
   .stat, .balance { height: 165px; padding: 19px }
   .main-amount { font-size: 34px }
   .stat-amount { font-size: 26px }
@@ -276,14 +269,7 @@ dialog::backdrop { background: #0d1d3c59; backdrop-filter: blur(3px) }
   main { padding-top: 24px }
 }
 @media(max-width:1160px) {
-  @font-face {
-  font-family: "Inter Variable";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
-}
-:root { --nav: 184px; --padding: 18px; --gap: 14px; --gutter: 21px }
+  :root { --nav: 184px; --padding: 18px; --gap: 14px; --gutter: 21px }
   .sidebar { padding: 0 12px 16px }
   .brand { padding-left: 7px }
   .brand a { font-size: 22px }
@@ -315,14 +301,7 @@ dialog::backdrop { background: #0d1d3c59; backdrop-filter: blur(3px) }
   .x-label:nth-of-type(even) { display: none }
 }
 @media(max-width:900px) {
-  @font-face {
-  font-family: "Inter Variable";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
-}
-:root { --nav: 222px; --bar: 59px }
+  :root { --nav: 222px; --bar: 59px }
   .desktop { display: none }
   .mobile { display: flex }
   .workspace { margin: 0 }
@@ -338,14 +317,7 @@ dialog::backdrop { background: #0d1d3c59; backdrop-filter: blur(3px) }
   .table-wrap { overscroll-behavior-x: contain }
 }
 @media(max-width:705px) {
-  @font-face {
-  font-family: "Inter Variable";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
-}
-:root { --gutter: 16px; --padding: 17px; --gap: 13px }
+  :root { --gutter: 16px; --padding: 17px; --gap: 13px }
   main { padding: 20px var(--gutter) 30px }
   .brand { padding-top: 10px }
   .charts, .pair { grid-template-columns: minmax(0, 1fr) }
@@ -357,7 +329,7 @@ dialog::backdrop { background: #0d1d3c59; backdrop-filter: blur(3px) }
   .donut strong { font-size: 20px }
   .donut > div { font-size: 11px }
   .split-legend { padding: 0; gap: 16px }
-  .split-legend > div { grid-template-columns: 1fr 1fr; gap: 3px }
+  .split-legend > a { grid-template-columns: 1fr 1fr; gap: 3px }
   .split-legend span:first-child { grid-column: 1/-1 }
   .split-legend strong { text-align: left }
   .stat { padding: 14px; height: 132px }
@@ -374,14 +346,7 @@ dialog::backdrop { background: #0d1d3c59; backdrop-filter: blur(3px) }
   .invoke .pair { grid-template-columns: repeat(2,minmax(0,1fr)) }
 }
 @media(max-width:540px) {
-  @font-face {
-  font-family: "Inter Variable";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
-}
-:root { --gutter: 14px }
+  :root { --gutter: 14px }
   h1 { font-size: 21px }
   h2 { font-size: 16px }
   .card, .balance { border-radius: 13px }
@@ -415,14 +380,7 @@ dialog::backdrop { background: #0d1d3c59; backdrop-filter: blur(3px) }
   .details { font-size: 13px }
 }
 @media(max-width:380px) {
-  @font-face {
-  font-family: "Inter Variable";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
-}
-:root { --gutter: 11px }
+  :root { --gutter: 11px }
   .metrics { gap: 7px }
   .stat { padding: 10px 7px; height: 104px }
   .stat-amount { font-size: 19px }
@@ -460,4 +418,30 @@ dialog::backdrop { background: #0d1d3c59; backdrop-filter: blur(3px) }
 @media(max-width:380px) {
   .compact-brand { font-size: 0 }
   .calls tr { column-gap: 9px }
+}
+
+.drawer-open { overflow: hidden }
+.nav-count { margin-left: auto; font-size: 12px; padding: 1px 7px; border-radius: 9px; color: #2853d9; background: #e1e9ff }
+.split-legend a:hover, .split-legend a:hover strong { color: var(--blue) }
+.inbox > a { padding: 13px 0; gap: 12px }
+.inbox > a + a { border-top: var(--border) }
+.inbox > a:hover { color: var(--blue) }
+.inbox > a > div { margin-right: auto; min-width: 0 }
+.inbox .badge { flex-shrink: 0 }
+.inbox .muted { margin-top: 4px }
+input:read-only { background: #f6f8fc; color: var(--text) }
+.wallet-steps, .wallet-steps span { display: flex; align-items: center; gap: 6px }
+.wallet-steps { font-size: 13px; color: var(--muted); flex-wrap: wrap }
+.wallet-steps .active { color: var(--blue); font-weight: 600 }
+.wallet-steps .done { color: #087964 }
+.wallet-steps small { margin-left: auto; font-size: 12.5px }
+.wallet-panel .link { flex-shrink: 0 }
+.wallet-panel .error { overflow-wrap: anywhere }
+.command { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere }
+
+.startup { display: flex; align-items: center; justify-content: center; min-height: 60vh; color: var(--muted) }
+.profile-label { max-width: 12em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+@media (max-height: 810px) {
+  .nav-section, .nav-section + .nav-section { padding: 15px 0; gap: 3px }
+  nav a { height: 40px }
 }

@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { ArrowRight, CircleCheck, Clock3, Download, Eye, EyeOff, Plus, Wallet } from 'lucide-react'
 import type { Ledger, Merchant } from './model.mts'
-import { amount, clock, merchants, metrics, percent, timeline } from './model.mts'
+import { amount, clock, isPending, merchants, metrics, percent, requestLink, timeline } from './model.mts'
 import { Button, exportCalls, gateNames, Info, Provider, Select } from './ui.tsx'
 import { CallTable } from './Records.tsx'
 import type { Connected } from './usePlatform.tsx'
@@ -63,7 +63,9 @@ function sparklines(ledger: Ledger) {
 }
 
 function Metrics({ ledger, live }: { ledger: Ledger; live: boolean }) {
-  const [hidden, setHidden] = useState(false)
+  const [hidden, setHidden] = useState(() => {
+    try { return localStorage.getItem('apivault.hideBalance') === 'yes' } catch { return false }
+  })
   const a = ledger.account
   const { pending, budget, settled } = metrics(a)
   const remaining = a.available == null ? null : percent(BigInt(a.available), budget)
@@ -76,14 +78,17 @@ function Metrics({ ledger, live }: { ledger: Ledger; live: boolean }) {
   return <div className="metrics">
     <section className="balance">
       <div className="row">可用额度
-        <button onClick={() => setHidden(!hidden)} aria-label={hidden ? '显示可用额度' : '隐藏可用额度'}>
+        <button onClick={() => {
+          setHidden(!hidden)
+          try { localStorage.setItem('apivault.hideBalance', hidden ? 'no' : 'yes') } catch { /* 仅当前页面 */ }
+        }} aria-label={hidden ? '显示可用额度' : '隐藏可用额度'}>
           {hidden ? <EyeOff size={17}/> : <Eye size={17}/>}
         </button>
       </div>
       <div className="main-amount">{hidden ? '••••' : amount(a.available)} <span>Token</span></div>
       <div className="progress-block">
         {a.phase === 'CLOSED' || remaining == null ? <span>{gateNames[a.gate]}</span> : <>
-          <div className="progress"><i style={{ width: remaining + '%' }}/></div>
+          <div className="progress"><i style={{ width: hidden ? '0%' : remaining + '%' }}/></div>
           <div className="between row"><span>本轮预算 {hidden ? '••••' : amount(budget)}</span>
             <span>{hidden ? '' : remaining + '%'}</span></div>
         </>}
@@ -183,10 +188,10 @@ function Split({ ledger }: { ledger: Ledger }) {
       <div>{focus ? '服务商 ' + focus : '累计消费'}<strong>{amount(focus ? a[`registered${focus}`] : spent)}</strong></div>
     </div>
     <div className="split-legend">{merchants.map(p =>
-      <div key={p} onPointerEnter={() => setFocus(p)} onPointerLeave={() => setFocus(undefined)}>
+      <a href={'#records?provider=' + p} key={p} onPointerEnter={() => setFocus(p)} onPointerLeave={() => setFocus(undefined)}>
         <span><i style={{ background: colors[p] }}/>服务商 {p}</span>
         <strong>{amount(a[`registered${p}`])}</strong><span>{shares[p].toFixed(1)}%</span>
-      </div>)}</div>
+      </a>)}</div>
   </section>
 }
 
@@ -197,13 +202,24 @@ export function PageHead({ title, children }: { title: string; children?: React.
 export function Overview({ app }: { app: Connected }) {
   const { ledger, live } = app
   const { calls, account } = ledger
+  const pending = calls.filter(isPending)
+  const open = account.gate === 'OPEN'
+  const review = pending.length && (open || account.gate === 'PAUSED' || account.gate === 'CLOSING')
+  const destination = review ? pending.length === 1 ? requestLink(pending[0].id) : '#records?pending=1' : '#vault'
+  const prompt = account.phase === 'EMPTY' ? '金库尚未开通，请先连接本轮主钱包并授权入金。'
+    : account.phase === 'CLOSED' ? '本轮已清退，可核对结算结果或重新开通金库。'
+    : account.phase === 'FROZEN' ? '金库已冻结，请在金库管理查看挑战期和提款状态。'
+    : account.gate === 'CLOSING' ? '正在关账，已停止新预留。'
+    : account.gate === 'PAUSED' ? '两家服务商暂停接单，请核对未决请求和账目。'
+    : !open ? '暂时无法核实可用额度，请检查网关和链上状态。' : ''
   return <>
     <PageHead title="结算概览">
       <Button disabled={!calls.length} onClick={() => exportCalls(calls, account)}><Download/>导出记录</Button>
-      <Button kind="primary" onClick={() => location.hash = 'invoke'}><Plus/>{live ? '发起预留' : '发起调用'}</Button>
+      {open ? <Button kind="primary" onClick={() => location.hash = 'invoke'}><Plus/>{live ? '发起预留' : '发起调用'}</Button>
+        : <Button kind="primary" onClick={() => location.hash = destination}>{review ? '处理请求' : '管理金库'}<ArrowRight/></Button>}
     </PageHead>
-    {account.gate !== 'OPEN' && <Info warn>当前账户{gateNames[account.gate]}，可用额度暂停显示。
-      <a href={account.gate === 'PAUSED' ? '#records' : '#vault'}>查看详情</a></Info>}
+    {(!open || !!review) && <Info warn={!open}>{prompt}{!!review &&
+      <a href={destination}>查看 {pending.length} 笔待处理请求</a>}</Info>}
     <Metrics ledger={ledger} live={live}/>
     <div className="charts">
       {live ? <Reconciliation ledger={ledger}/> : <Trend ledger={ledger}/>}

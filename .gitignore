@@ -4,6 +4,7 @@ artifacts/
 cache/
 coverage/
 runs/
+/.apivault/
 .env
 .env.*
 !.env.example

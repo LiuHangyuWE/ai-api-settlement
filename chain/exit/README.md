@@ -4,14 +4,14 @@
 
 ## 起步自测
 
-在根目录运行 `npm test -- B`，阅读 [baseline.test.ts](test/baseline.test.ts)。它已能单独部署 [ExitHarness](test/ExitHarness.sol)、预置账目和推进时间。先新增冻结用例。由用户本人发交易，比对交易所在区块的时间戳和截止时间，两者应相差 86400 秒。
+在根目录运行 `npm test -- B`。[退出用例](test/exit.test.ts)使用 [ExitHarness](test/ExitHarness.sol) 独立预置账目和推进时间。冻结时由用户本人发交易，比对交易所在区块的时间戳和截止时间，两者应相差 86400 秒。组合合约联调见[本机运行说明](../../docs/local.md)。
 
 ## 本模块全部任务
 
 1. `freeze` 使用调用者自己的活跃账户，冻结一次。`withdraw` 只在冻结且到期后调用 `_closeAndRefund`。不能通过重复冻结延长期限。冻结期普通商家兑付的时间检查由 A 实现。
 2. `cooperativeExit` 按 [签名与字段规则](../../docs/interfaces.md) 核对用户、轮次、商家 A/B 顺序、两份签名与水位。最终清单写本轮累计额。两家均须签字，未消费的一方填零。
 3. 对每家有正差额的商家，按 A、B 次序核对支票的用户、轮次、商家和最终金额，再调用 `_payDelta`。缺票、多票、金额对不上都失败。没有差额的商家跳过。最后调用 `_closeAndRefund`，任一失败整笔回滚。
-4. 移除 `ExitPending`，验证两入口均只从调用者自己的账户出发，通知 A、E 测试组合合约。
+4. 验证两入口均只从调用者自己的账户出发，与 A、E 测试组合合约。
 
 ## 不等 A 的自测
 

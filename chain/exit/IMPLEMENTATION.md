@@ -69,7 +69,7 @@ Node 24.18.1、npm 11.16.0 下实测：
 | B 提款权限 | 未冻结、提前提款、重复提款失败，且只影响调用者本人账户 |
 | B 失败恢复 | 协同清退失败后仍可单方冻结并到期提款 |
 
-## 5. 尚未验证
+## 5. 当时的验证范围与后续联调
 
-- `ApiVault` 真实组合合约的联调尚未执行：A 的 `VaultCore` 目前仍为 `CorePending` 占位。待 A 完成后与 A、E 复核 `docs/acceptance.md` 的 S4A、S4B、X4 至 X6，重点核对真实代币余额、按链上时间判定的截止时商家拒付、清退重开后旧票与旧预留失效。
-- 全量编译时出现的 `Unreachable code` 警告来自 `VaultCore` 占位实现中无条件回滚的 `_snapshot`、`_providers` 等函数，与 `VaultExit` 逻辑无关，待 A 实现后应消失。
+- 上述记录来自 B 独立测试。当时 A 的 `VaultCore` 仍为 `CorePending` 占位，尚未运行真实组合合约联调。全量编译的 `Unreachable code` 警告来自占位实现中无条件回滚的 `_snapshot`、`_providers` 等函数。
+- A 的实现已通过 [PR #3](https://github.com/LiuHangyuWE/ai-api-settlement/pull/3) 合入。系统验收时仍需与 A、E 在同一版本的 `ApiVault` 上复核 [S4A、S4B、X4 至 X6](../../docs/acceptance.md)，核对实际代币余额、截止时商家拒付、清退重开后旧票与旧预留失效。

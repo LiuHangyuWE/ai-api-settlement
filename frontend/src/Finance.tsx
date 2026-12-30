@@ -1,10 +1,22 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { ArrowUpRight, Download, Snowflake } from 'lucide-react'
-import { amount, clock, dateTime, merchants, metrics, money, short, unpaid } from './model.mts'
+import { amount, clock, dateTime, merchants, metrics, money, requestLink, short, unpaid } from './model.mts'
 import type { Merchant } from './model.mts'
 import { payable } from './demo.mts'
 import { Badge, Button, CopyButton, Details, download, Empty, gateNames, Info, Modal, Provider } from './ui.tsx'
-import type { Connected } from './usePlatform.tsx'
+import type { Connected, Platform } from './usePlatform.tsx'
+
+const WalletPanel = lazy(() => import('./WalletPanel.tsx'))
+
+export function WalletActions({ app }: { app: Platform }) {
+  const m = app.manifest
+  if (!m || ['fixture-v1', 'demo-local'].includes(m.runId.toLowerCase())) return null
+  if (m.chainId !== '31337' || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname))
+    return <Info>钱包操作仅限本机页面和 31337 测试链。</Info>
+  return <Suspense fallback={<Info>正在加载钱包连接组件…</Info>}>
+    <WalletPanel key={m.runId + m.vault + m.user} app={app} manifest={m}/>
+  </Suspense>
+}
 
 function useDeadline(app: Connected) {
   const { account } = app.ledger
@@ -39,6 +51,7 @@ export function Settlements({ app }: { app: Connected }) {
             ['已登记累计', amount(a[`registered${p}`])], ['已结水位', amount(a[`settled${p}`])],
             ...live ? [] : [['最新已收票号', ticket?.nonce ?? '—'], ['可兑付差额', amount(canPay ? payable(ledger, p) : 0n)]] as [string, string][],
           ]}/>
+          <a href={'#records?provider=' + p} className="link">查看服务商 {p} 的调用记录<ArrowUpRight size={15}/></a>
           {!live && <Button kind="primary" disabled={!canPay || payable(ledger, p) <= 0n}
             onClick={() => setSelected(p)}>结算差额<ArrowUpRight/></Button>}
         </section>
@@ -76,7 +89,7 @@ export function Vault({ app }: { app: Connected }) {
     close: ['协同清退', `模拟向两家服务商支付剩余 ${amount(pending)} Token，并向主钱包退回 ${amount(BigInt(a.balance) - (pending ?? 0n))} Token。`],
     freeze: ['冻结金库', '冻结将停止签票和新增登记。服务商在 24 小时挑战窗口内仍可兑付已收票，到期才能提取余额。'],
     withdraw: ['提取余款', `挑战窗口已结束。模拟向主钱包退回 ${amount(a.balance)} Token，本轮即告结束。`],
-    open: ['重新开通', '新一轮独立记账。本地演示只保留当前轮次的记录，重新开通前可导出上一轮调用记录。'],
+    open: ['重新开通', '新一轮独立记账。上一轮记录仍可在历史账单中查看和导出。'],
   }
   async function confirm() {
     if (!choice) return
@@ -88,7 +101,8 @@ export function Vault({ app }: { app: Connected }) {
   }
   return <>
     <h1>金库管理</h1>
-    {live && <Info>网关支持准备关账。开通、冻结、清退和提款由主钱包在合约上执行，时间以交易区块为准。</Info>}
+    {live && <Info>{manifest.runId === 'fixture-v1' ? '样例部署只用于回放，不连接钱包或发送交易。'
+      : '网关负责核对账目和准备关账。主钱包交易由你逐笔确认，商家签名和协同清退在页面外完成。'}</Info>}
     <div className="columns">
       <section className="card section stack">
         <div className="row between"><h2>金库账户</h2><Badge text={gateNames[a.gate]}/></div>
@@ -103,11 +117,12 @@ export function Vault({ app }: { app: Connected }) {
         ]}/>
       </section>
       <div className="stack">
+        {live && <WalletActions app={app}/>}
         {a.phase === 'ACTIVE' && <>
           <section className="card section stack">
             <h2>协同清退</h2><p className="muted">先停止新单并核对双方账目，再一次性兑付差额并退回余款。</p>
             {preparation?.status === 'WAITING' && <Info warn>请先处理未决请求
-              {preparation.pendingIds.map(id => <div key={id}>{id}<CopyButton value={id}/></div>)}<a href="#records">前往调用记录</a></Info>}
+              {preparation.pendingIds.map(id => <div key={id}><a href={requestLink(id)}>{id}</a><CopyButton value={id}/></div>)}</Info>}
             {preparation?.status === 'READY' ? <>
               <Details fields={[['清单 · 服务商 A', amount(preparation.list.totalA)], ['清单 · 服务商 B', amount(preparation.list.totalB)]]}/>
               {live ? <Button onClick={() => download('close.json', JSON.stringify(preparation.list, null, 2))}><Download/>下载待签清单</Button>
