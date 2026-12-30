@@ -3,6 +3,25 @@ import assert from "node:assert/strict";
 import { ActorError } from "../index.ts";
 import { createFixture, networkError, wrapGateway } from "./support.ts";
 
+test("D 商家 B 的拒签通知中断时 A 不能开新单，已预留订单仍能完成", async t => {
+  const fx = await createFixture();
+  t.after(() => fx.cleanup());
+  const existing = fx.call("A", "1", "5");
+  await fx.gateway.reserve({
+    ...existing.request, user: fx.manifest.user.toLowerCase(), provider: fx.provider("A").toLowerCase()
+  });
+  await fx.reopen(wrapGateway(fx.gateway, { refuse: async () => { throw networkError(); } }));
+  const b = fx.call("B", "1", "5", { limit: "5", mode: "DECLINE" });
+  await assert.rejects(fx.actors.invoke(b), { code: "UNVERIFIABLE" });
+  await fx.reopen();
+  const fresh = fx.call("A", "1", "5");
+  await assert.rejects(fx.actors.invoke(fresh), { code: "UNVERIFIABLE" });
+  assert.equal(fx.gateway.requests.has(fresh.request.requestId), false);
+  assert.equal((await fx.actors.invoke(existing)).state, "ACCEPTED");
+  assert.equal((await fx.actors.recover(b.request.requestId)).state, "ACCEPTED");
+  assert.equal((await fx.actors.invoke(fresh)).state, "ACCEPTED");
+});
+
 test("D DECLINE → UNSIGNED → recover：活跃期补签只收一次，票号与费用不重复", async () => {
   const fx = await createFixture();
   try {

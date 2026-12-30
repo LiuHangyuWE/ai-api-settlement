@@ -263,6 +263,63 @@ test("D 并发同编号：两次 invoke 同时到达，只预留、签票、确�
   }
 });
 
+test("D 预留失败期间另一家拒签，自动重试不能新占额", { timeout: 10000 }, async t => {
+  const fx = await createFixture();
+  t.after(() => fx.cleanup());
+  const started = deferred();
+  const release = deferred();
+  const b = fx.call("B", "1", "5", { limit: "5" });
+  let attempts = 0;
+  await fx.reopen(wrapGateway(fx.gateway, {
+    async reserve(request) {
+      if (request.requestId === b.request.requestId && ++attempts === 1) {
+        started.resolve();
+        await release.promise;
+        throw new GatewayError("RETRY");
+      }
+      return fx.gateway.reserve(request);
+    },
+    async refuse() { throw new GatewayError("RETRY"); }
+  }));
+  const running = fx.actors.invoke(b);
+  await started.promise;
+  const a = fx.call("A", "45", "100", { mode: "DECLINE" });
+  try {
+    await assert.rejects(fx.actors.invoke(a), { code: "UNVERIFIABLE" });
+  } finally {
+    release.resolve();
+  }
+  await assert.rejects(running, { code: "UNVERIFIABLE" });
+  assert.equal(attempts, 1);
+  await fx.reopen();
+  await assert.rejects(fx.actors.invoke(b), { code: "UNVERIFIABLE" });
+  assert.equal(fx.gateway.requests.has(b.request.requestId), false);
+  assert.equal((await fx.actors.recover(a.request.requestId)).state, "ACCEPTED");
+  assert.equal((await fx.actors.invoke(b)).state, "ACCEPTED");
+});
+
+test("D 正常等待 A 签名时 B 仍可预留和登记", { timeout: 10000 }, async t => {
+  const fx = await createFixture();
+  t.after(() => fx.cleanup());
+  const started = deferred();
+  const release = deferred();
+  const original = fx.session.signTypedData.bind(fx.session);
+  t.mock.method(fx.session, "signTypedData", async (...args: Parameters<typeof original>) => {
+    started.resolve();
+    await release.promise;
+    return original(...args);
+  }, { times: 1 });
+  const a = fx.actors.invoke(fx.call("A", "45", "100"));
+  await started.promise;
+  try {
+    assert.equal((await fx.actors.invoke(fx.call("B", "1", "5", { limit: "5" }))).state, "ACCEPTED");
+  } finally {
+    release.resolve();
+    await a;
+  }
+  assert.equal(fx.gateway.calls.confirm, 2);
+});
+
 test("D 并发两商家：A、B 可同时停在 confirm，不会被全局串行锁卡住", { timeout: 20000 }, async () => {
   const fx = await createFixture();
   try {

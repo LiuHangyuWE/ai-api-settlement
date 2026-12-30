@@ -4,7 +4,8 @@ import { Wallet, verifyTypedData } from "ethers";
 import type { Close } from "../../protocol/v1.ts";
 import { closeTypes, domain } from "../../protocol/typed.ts";
 import { ActorError, createActors } from "../index.ts";
-import { createFixture } from "./support.ts";
+import { GatewayError } from "../../protocol/http.ts";
+import { createFixture, MemoryGateway, offlineGateway, wrapGateway } from "./support.ts";
 
 function closeList(
   fx: Awaited<ReturnType<typeof createFixture>>,
@@ -26,6 +27,54 @@ function assertSigner(fx: Awaited<ReturnType<typeof createFixture>>, list: Close
   const expected = key === "A" ? fx.manifest.providerA : fx.manifest.providerB;
   assert.equal(recovered.toLowerCase(), expected.toLowerCase());
 }
+
+test("D 清账：未交付的 B 预留阻止离线双签，核实过期或明确拒绝后解除", async t => {
+  const fx = await createFixture();
+  t.after(() => fx.cleanup());
+  const list = closeList(fx, "0", "0");
+  const b = fx.call("B", "1", "5");
+  await fx.reopen(wrapGateway(fx.gateway, {
+    account: async () => { throw new GatewayError("CHAIN_UNAVAILABLE"); }
+  }));
+  await assert.rejects(fx.actors.invoke(b), { code: "UNVERIFIABLE" });
+  await fx.reopen(offlineGateway());
+  await assert.rejects(fx.actors.signClose(list), { code: "CONFLICT" });
+  fx.gateway.receipts.set(b.request.requestId, { requestId: b.request.requestId, status: "EXPIRED", digest: null });
+  await fx.reopen();
+  await assert.rejects(fx.actors.invoke(b), { code: "EXPIRED" });
+  await assert.rejects(fx.actors.invoke(fx.call("A", "2", "5", { limit: "5" })), { code: "OVER_LIMIT" });
+  await fx.reopen(wrapGateway(fx.gateway, {
+    reserve: async () => { throw new GatewayError("NO_BUDGET"); }
+  }));
+  await assert.rejects(fx.actors.invoke(fx.call("A", "1", "5")), { code: "NO_BUDGET" });
+  await fx.reopen(offlineGateway());
+  assertSigner(fx, list, (await fx.actors.signClose(list)).sigB, "B");
+});
+
+test("D 新轮次不继承旧轮的未核预留和待发拒签通知", async t => {
+  const fx = await createFixture();
+  t.after(() => fx.cleanup());
+  await fx.reopen(wrapGateway(fx.gateway, {
+    reserve: async r => {
+      if (r.provider === fx.provider("A").toLowerCase()) throw new GatewayError("RETRY");
+      return fx.gateway.reserve(r);
+    },
+    refuse: async () => { throw new GatewayError("RETRY"); }
+  }));
+  await assert.rejects(fx.actors.invoke(fx.call("A", "1", "5")), { code: "RETRY" });
+  await assert.rejects(fx.actors.invoke(fx.call("B", "1", "5", { mode: "DECLINE" })), { code: "UNVERIFIABLE" });
+  await fx.actors.close();
+  const session = Wallet.createRandom();
+  const manifest = { ...fx.manifest, session: session.address };
+  fx.actors = await createActors({
+    ...fx.depsFor(new MemoryGateway(manifest, "2"), manifest), session, epoch: "2"
+  });
+  const call = fx.call("A", "1", "5");
+  call.request.epoch = "2";
+  assert.equal((await fx.actors.invoke(call)).state, "ACCEPTED");
+  const list = { ...closeList(fx, "5", "0"), epoch: "2" };
+  assertSigner(fx, list, (await fx.actors.signClose(list)).sigA, "A");
+});
 
 test("D 清账：A 收 5000、B 收 1500，两商家签同一份 Close，未消费方核对 0 也签", async () => {
   const fx = await createFixture();

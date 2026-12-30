@@ -38,6 +38,72 @@ async function fixture(t: TestContext) {
   return { fx, api, http, gateway, trace };
 }
 
+for (const stage of ["RESERVING", "RESERVED"] as const) {
+  test(`${suite} | 重开时 ${stage} 不可签旧清单，原单结清后才允许双签`, async t => {
+    const { fx, api, gateway, http, trace } = await fixture(t);
+    const { user, providerA, providerB } = fx.manifest;
+    const a = fx.call("A", "45", "100", { requestId: "S1-A" });
+    if (stage === "RESERVING") {
+      const reserve = http.reserve;
+      t.mock.method(http, "reserve", async (request: typeof a.request) => {
+        assert.equal((await reserve(request)).status, "RESERVED");
+        throw new GatewayError("RETRY");
+      }, { times: 3 });
+    } else {
+      t.mock.method(api, "account", async () => { throw new GatewayError("CHAIN_UNAVAILABLE"); }, { times: 1 });
+    }
+    await assert.rejects(fx.actors.invoke(a), { code: stage === "RESERVING" ? "RETRY" : "UNVERIFIABLE" });
+    await fx.reopen(gateway);
+    assert.deepEqual(await http.prepareClose(user, fx.epoch), { status: "WAITING", pendingIds: ["S1-A"] });
+    const signA = t.mock.method(fx.providerA, "signTypedData");
+    const signB = t.mock.method(fx.providerB, "signTypedData");
+    const stale = { user, epoch: fx.epoch, providerA, providerB, totalA: "0", totalB: "0" };
+    await assert.rejects(fx.actors.signClose(stale), { code: "CONFLICT" });
+    assert.deepEqual([signA.mock.callCount(), signB.mock.callCount()], [0, 0]);
+    assert.equal((await fx.actors.invoke(a)).state, "ACCEPTED");
+    assert.equal(trace.attempts.confirm, 1);
+    const ready = await http.prepareClose(user, fx.epoch);
+    assert.equal(ready.status, "READY");
+    assert.deepEqual([ready.list.totalA, ready.list.totalB], ["4500", "0"]);
+    await fx.actors.signClose(ready.list);
+    assert.deepEqual([signA.mock.callCount(), signB.mock.callCount()], [1, 1]);
+  });
+}
+
+for (const failure of ["DECLINE", "ACTION_REJECTED", "TIMEOUT", "DROP_REFUSE_REPLY"] as const) {
+  test(`${suite} | X7 ${failure} 通知中断，重开后拒绝另一家新单，恢复只登记一次`, async t => {
+    const { fx, api, gateway, http, trace } = await fixture(t);
+    const lostReply = failure === "DROP_REFUSE_REPLY";
+    const refuse = api.refuse;
+    t.mock.method(api, "refuse", async (...args: Parameters<typeof refuse>) => {
+      if (lostReply) await refuse(...args);
+      throw new GatewayError("RETRY");
+    }, { times: 1 });
+    const decline = lostReply || failure === "DECLINE";
+    if (!decline) {
+      t.mock.method(fx.session, "signTypedData", async () => {
+        if (failure === "TIMEOUT") throw Object.assign(new Error("等待签名超时"), { code: "TIMEOUT" });
+        throw makeError("refused", "ACTION_REJECTED", { action: "signTypedData", reason: "rejected" });
+      }, { times: 1 });
+    }
+    const a = fx.call("A", "45", "100", { mode: decline ? "DECLINE" : "SIGN" });
+    const b = fx.call("B", "1", "5", { limit: "5" });
+    await assert.rejects(fx.actors.invoke(a), { code: "UNVERIFIABLE" });
+    await fx.reopen(gateway);
+    await assert.rejects(fx.actors.invoke(b), { code: "UNVERIFIABLE" });
+    assert.equal(trace.attempts.reserve, 1);
+    assert.deepEqual(await fx.actors.history(fx.provider("B")), []);
+    const before = await http.account(fx.manifest.user);
+    assert.deepEqual([before.gate, before.reserved, before.registeredB], [lostReply ? "PAUSED" : "OPEN", "6000", "0"]);
+    assert.equal((await fx.actors.recover(a.request.requestId)).state, "ACCEPTED");
+    assert.equal((await fx.actors.recover(a.request.requestId)).state, "ACCEPTED");
+    assert.deepEqual([trace.attempts.refuse, trace.attempts.confirm], [lostReply ? 1 : 2, 1]);
+    assert.equal((await fx.actors.invoke(b)).state, "ACCEPTED");
+    const after = await http.account(fx.manifest.user);
+    assert.deepEqual([after.registeredA, after.registeredB, after.available], ["4500", "5", "5495"]);
+  });
+}
+
 test(`${suite} | 新编号超限不占额`, async t => {
   const { fx, http } = await fixture(t);
   const call = fx.call("A", "45", "100", { limit: "4000" });

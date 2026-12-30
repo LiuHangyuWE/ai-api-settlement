@@ -327,16 +327,13 @@ export class Orchestrator {
       pairLockKey(this.manifest.user, this.epoch, this.manifest.providerB)
     ]);
     try {
-      this.reconcileProvider("A");
-      this.reconcileProvider("B");
-
       for (const key of ["A", "B"] as const) {
-        const rows = this.store.listUsage(key, this.manifest.user, this.epoch);
-        const unresolved = rows.find((row) => row.state !== "ACCEPTED" || row.stage !== "ACCEPTED");
-        if (unresolved !== undefined) {
+        const unresolved = this.reconcileProvider(key);
+        const pendingId = unresolved?.request_id ?? this.store.pendingReservation(key);
+        if (pendingId !== undefined) {
           throw new ActorError(
             "CONFLICT",
-            `cannot sign close while ${key} has unresolved request ${unresolved.request_id}`
+            `cannot sign close while ${key} has unresolved request ${pendingId}`
           );
         }
         const slot = this.store.getTicketSlot(key);
@@ -367,7 +364,7 @@ export class Orchestrator {
   }
 
   private async invokeLocked(key: ProviderKey, parsed: ValidatedCall): Promise<Usage> {
-    this.reconcileProvider(key);
+    const unresolved = this.reconcileProvider(key);
     const { request } = parsed;
     const existing = this.store.findUsages(request.requestId);
     const decisions = this.store.findDecisions(request.requestId);
@@ -411,8 +408,6 @@ export class Orchestrator {
       }
     }
 
-    const currentRows = this.store.listUsage(key, this.manifest.user, this.epoch);
-    const unresolved = currentRows.find((row) => row.state !== "ACCEPTED" || row.stage !== "ACCEPTED");
     if (unresolved !== undefined) {
       throw new ActorError(
         "PAIR_PENDING",
@@ -426,6 +421,13 @@ export class Orchestrator {
       (client !== undefined && client.pending_id !== null)
     ) {
       throw new ActorError("PAIR_PENDING", `provider ${key} has a pending ticket`);
+    }
+
+    // An acknowledged refusal is enforced by C. While the notice is pending,
+    // C can still be OPEN. Only replay ids already held by C, including E's
+    // direct reservations. A RESERVING intent alone does not prove delivery.
+    if (!verified && previous?.row.outcome !== "RESERVED" && this.store.hasUnsentRefusal(key === "A" ? "B" : "A")) {
+      await this.checkReservationReplay(request);
     }
 
     const params: RequestParams = {
@@ -538,6 +540,11 @@ export class Orchestrator {
       }
       throw error;
     }
+    // A terminal receipt from the full-parameter replay ends the reservation.
+    // No delivery happened here, so it must not leave a permanent close blocker.
+    if (reserved.status === "EXPIRED" || reserved.status === "CONFIRMED") {
+      this.store.clearProvisional(key, request.requestId);
+    }
     if (reserved.status === "EXPIRED") {
       throw new ActorError("EXPIRED", "reservation has expired before delivery");
     }
@@ -577,6 +584,22 @@ export class Orchestrator {
     throw new ActorError("OVER_LIMIT", "computed fee exceeds the reserved limit");
   }
 
+  private async checkReservationReplay(request: Reservation): Promise<void> {
+    try {
+      parseReceipt(await this.gateway.lookup(request.requestId), request.requestId);
+    } catch (error) {
+      const code = errorCode(error);
+      // A final rejection also has a stored id. Replay to check parameters.
+      if (RESERVATION_REJECTIONS.has(code ?? "")) return;
+      if (code !== "NOT_FOUND" && !isAmbiguousError(error)) throw error;
+      // The other merchant may have declined during a failed reserve attempt.
+      const key = resolveProviderKey(request.provider, this.manifest);
+      if (this.store.hasUnsentRefusal(key === "A" ? "B" : "A")) {
+        throw new ActorError("UNVERIFIABLE", "new reservations paused until refusal is acknowledged");
+      }
+    }
+  }
+
   private async reserveWithRecovery(request: Reservation): Promise<Receipt> {
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -589,17 +612,7 @@ export class Orchestrator {
         // A lookup can say that an id exists, but it cannot prove that the stored
         // reservation carries this request's full parameters. Treat it as a hint
         // and always send the complete request through reserve again.
-        try {
-          parseReceipt(
-            await this.gateway.lookup(request.requestId),
-            request.requestId
-          );
-        } catch (lookupError) {
-          const code = errorCode(lookupError);
-          if (code === "NOT_FOUND" || RESERVATION_REJECTIONS.has(code ?? "")) continue;
-          if (isAmbiguousError(lookupError)) continue;
-          throw lookupError;
-        }
+        await this.checkReservationReplay(request);
       }
     }
     throw lastError ?? new ActorError("UNVERIFIABLE", "reservation result could not be verified");
@@ -847,7 +860,7 @@ export class Orchestrator {
         });
         throw new ActorError("INTEGRITY", "refusing request has no persisted notice reason");
       }
-      if (legacyDecline || current.notice_reason === null) {
+      if (legacyDecline || current.state !== "UNSIGNED" || current.notice_reason === null) {
         this.store.setUsageStage(
           key,
           current.request_id,
@@ -1103,7 +1116,7 @@ export class Orchestrator {
     return accepted;
   }
 
-  private reconcileProvider(key: ProviderKey): void {
+  private reconcileProvider(key: ProviderKey): UsageRow | undefined {
     const slot = this.store.getTicketSlot(key);
     let accepted: StoredTicket | null = null;
     let pending: StoredTicket | null = null;
@@ -1136,6 +1149,7 @@ export class Orchestrator {
 
     const rows = this.store.listUsage(key, this.manifest.user, this.epoch);
     let acceptedSum = 0n;
+    let unresolved: UsageRow | undefined;
     for (const row of rows) {
       if (row.user !== this.manifest.user || row.epoch !== this.epoch) {
         throw new ActorError("INTEGRITY", `${key} contains a usage row for another user/epoch`);
@@ -1153,6 +1167,8 @@ export class Orchestrator {
         acceptedSum += storedUint(row.fee, "usage fee");
       } else if (row.state !== "VERIFYING" && row.state !== "UNSIGNED") {
         throw new ActorError("INTEGRITY", `${key} usage row has an unknown state`);
+      } else {
+        unresolved ??= row;
       }
     }
 
@@ -1300,6 +1316,7 @@ export class Orchestrator {
     }
 
     if (desired !== null) this.store.saveSigningState(key, desired);
+    return unresolved;
   }
 
   private requireUsage(key: ProviderKey, requestId: string): UsageRow {

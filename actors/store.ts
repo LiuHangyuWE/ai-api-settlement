@@ -618,6 +618,25 @@ export class ActorStore {
       .all(user, epoch, providerAddress(this.manifest, key)) as unknown as UsageRow[];
   }
 
+  pendingReservation(key: ProviderKey): string | undefined {
+    const row = this.providerDb(key).prepare(
+      `SELECT request_id FROM request_decision
+       WHERE user = ? AND epoch = ? AND provider = ? AND outcome IN ('RESERVING', 'RESERVED')
+       LIMIT 1`
+    ).get(this.manifest.user, this.epoch, providerAddress(this.manifest, key));
+    return row?.request_id as string | undefined;
+  }
+
+  hasUnsentRefusal(key: ProviderKey): boolean {
+    // VERIFYING / REFUSING is also used while the signer is still working.
+    // Only a known refusal (including legacy DECLINE rows) stops the other provider.
+    return this.providerDb(key).prepare(
+      `SELECT 1 FROM usage_log WHERE user = ? AND epoch = ? AND provider = ?
+       AND ((stage = 'REFUSING' AND state = 'UNSIGNED')
+         OR (stage = 'DELIVERED' AND mode = 'DECLINE')) LIMIT 1`
+    ).get(this.manifest.user, this.epoch, providerAddress(this.manifest, key)) !== undefined;
+  }
+
   markReserved(key: ProviderKey, requestId: string): void {
     const result = this.providerDb(key)
       .prepare("UPDATE request_decision SET outcome = 'RESERVED' WHERE request_id = ? AND outcome = 'RESERVING'")
