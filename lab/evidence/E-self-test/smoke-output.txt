@@ -1,0 +1,6 @@
+
+> ai-api-settlement@0.1.0 smoke
+> node tools/smoke.ts
+
+仅检查 HTTP 接口和样例数据。未执行真实结算。
+{ requestId: 'v1-a-001', status: 'CONFIRMED', available: '5500' }
